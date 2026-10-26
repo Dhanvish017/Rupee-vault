@@ -10,6 +10,47 @@ from app.models import Merchant, Organization, PlatformSetting, Policy, Token, U
 from app.security import hash_password
 
 
+DEMO_ACCOUNTS = [
+    ("superadmin@erupeer.local", "Demo Super Admin", "super_admin"),
+    ("orgadmin@erupeer.local", "Demo Organization Admin", "org_admin"),
+    ("employee@erupeer.local", "Demo Employee", "employee"),
+    ("vendor@erupeer.local", "Demo Vendor", "vendor"),
+    ("finance@erupeer.local", "Demo Finance", "finance"),
+]
+
+
+def _print_accounts() -> None:
+    print("Demo accounts (password = DEMO_PASSWORD from .env):")
+    for email, _name, role in DEMO_ACCOUNTS:
+        print(f"  {role:<12} {email}")
+
+
+def reset_demo_passwords() -> None:
+    """Re-hash the five demo accounts with the current DEMO_PASSWORD.
+
+    Useful when the database was seeded with a different password than the one
+    now in .env, which otherwise shows up only as "Email or password is incorrect".
+    """
+    settings = get_settings()
+    if not settings.demo_password or len(settings.demo_password) < 12:
+        raise RuntimeError("Set DEMO_PASSWORD to a local password of at least 12 characters first.")
+    with SessionLocal() as db:
+        emails = [email for email, _name, _role in DEMO_ACCOUNTS]
+        users = db.scalars(select(User).where(User.email.in_(emails))).all()
+        if not users:
+            raise RuntimeError("No demo accounts found. Run `python -m app.seed` first.")
+        for user in users:
+            user.password_hash = hash_password(settings.demo_password)
+            user.totp_secret = None
+            user.totp_enabled = False
+            user.pin_hash = None
+            user.provisioned_password = None
+        db.commit()
+        print(f"Reset passwords for {len(users)} demo accounts to the current DEMO_PASSWORD.")
+        print("The 6-digit sign-in code was cleared. Each account creates a new one on the next sign-in.")
+        _print_accounts()
+
+
 def seed() -> None:
     settings = get_settings()
     if not settings.demo_password or len(settings.demo_password) < 12:
@@ -22,6 +63,8 @@ def seed() -> None:
         org = db.scalar(select(Organization).where(Organization.name == "Northstar Demo Organization"))
         if org is not None:
             print("Demo organization already exists; seed made no changes.")
+            print("If login fails, run `python -m app.seed --reset-passwords` to apply the DEMO_PASSWORD in .env.")
+            _print_accounts()
             return
         org = Organization(name="Northstar Demo Organization")
         db.add(org)
@@ -35,20 +78,13 @@ def seed() -> None:
                 ),
             ]
         )
-        role_users = [
-            ("superadmin@erupeer.local", "Demo Super Admin", "super_admin", None),
-            ("orgadmin@erupeer.local", "Demo Organization Admin", "org_admin", org.id),
-            ("employee@erupeer.local", "Demo Employee", "employee", org.id),
-            ("vendor@erupeer.local", "Demo Vendor", "vendor", org.id),
-            ("finance@erupeer.local", "Demo Finance", "finance", org.id),
-        ]
         users = {}
-        for email, name, role, organization_id in role_users:
+        for email, name, role in DEMO_ACCOUNTS:
             user = User(
                 email=email,
                 full_name=name,
                 role=role,
-                organization_id=organization_id,
+                organization_id=None if role == "super_admin" else org.id,
                 password_hash=hash_password(settings.demo_password),
             )
             db.add(user)
@@ -137,8 +173,14 @@ def seed() -> None:
             f"token:{escrow_token.token_uid}", "settled", users["org_admin"].id, escrow_token
         )
         db.commit()
-        print("Demo data created. Use the configured DEMO_PASSWORD for the five documented users.")
+        print("Demo data created.")
+        _print_accounts()
 
 
 if __name__ == "__main__":
-    seed()
+    import sys
+
+    if "--reset-passwords" in sys.argv[1:]:
+        reset_demo_passwords()
+    else:
+        seed()

@@ -14,12 +14,28 @@ class TokenOutput(BaseModel):
     token_type: str = "bearer"
 
 
+class LoginOutput(BaseModel):
+    access_token: str | None = None
+    token_type: str = "bearer"
+    mfa_required: bool = False
+    mfa_setup_required: bool = False
+    mfa_token: str | None = None
+    manual_key: str | None = None
+    qr_svg: str | None = None
+
+
+class MfaInput(BaseModel):
+    mfa_token: str = Field(min_length=20, max_length=4000)
+    code: str = Field(pattern=r"^\d{6}$")
+
+
 class UserOutput(BaseModel):
     id: int
     email: str
     full_name: str
     role: str
     organization_id: int | None
+    organization_name: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -54,8 +70,17 @@ class EmployeeInput(BaseModel):
     password: str = Field(min_length=12, max_length=128)
 
 
-class OrganizationAdminInput(EmployeeInput):
-    pass
+class PasswordChangeInput(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=12, max_length=128)
+
+
+class AccountAccessInput(BaseModel):
+    is_active: bool
+
+
+class PolicyStatusInput(BaseModel):
+    status: str = Field(pattern=r"^(active|inactive)$")
 
 
 class OrganizationAdminInput(EmployeeInput):

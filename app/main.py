@@ -1,12 +1,13 @@
 import csv
 import io
+import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated
 from urllib.parse import urlsplit, urlunsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from reportlab.lib.pagesizes import letter
@@ -24,6 +25,7 @@ from app.ledger import append_transaction, verify_ledger
 from app.models import (
     AuditEvent,
     Invoice,
+    JournalEntry,
     LedgerTransaction,
     Merchant,
     Organization,
@@ -44,14 +46,19 @@ from app.schemas import (
     OrganizationAdminInput,
     OrganizationInput,
     OrganizationSettingsInput,
+    PasswordChangeInput,
     PaymentInput,
     PlatformSettingsInput,
     PolicyInput,
+    PolicyStatusInput,
+    AccountAccessInput,
+    LoginOutput,
+    MfaInput,
     TokenOutput,
     TokenTransferInput,
     UserOutput,
 )
-from app.security import create_access_token, verify_password
+from app.security import create_access_token, create_mfa_token, read_token_claims, verify_password
 
 settings = get_settings()
 limiter = Limiter(key_func=get_remote_address, default_limits=[settings.rate_limit])
@@ -82,6 +89,104 @@ def organization_id(user: User) -> int:
     return require_org(user)
 
 
+def iso_utc(value: datetime | None) -> str | None:
+    """Serialize as an explicit UTC ISO-8601 string.
+
+    SQLite returns naive datetimes (the values are UTC); without a timezone
+    marker browsers would interpret them as local time and display them shifted.
+    """
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
+def is_escrow_token(db: Session, token: Token) -> bool:
+    """Escrow is defined by the policy's milestone flag, not by its display name."""
+    policy = db.get(Policy, token.policy_id)
+    return bool(policy and policy.config.get("milestone_required", False))
+
+
+_PROCESS_STARTED = time.monotonic()
+_failed_login_marks: list[datetime] = []
+_PAYMENT_KINDS = {"payment", "escrow_release", "payment_exception_settlement"}
+
+
+def record_failed_login() -> None:
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=2)
+    _failed_login_marks[:] = [mark for mark in _failed_login_marks if mark >= cutoff]
+    _failed_login_marks.append(now)
+
+
+def failed_logins_today() -> int:
+    start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return sum(1 for mark in _failed_login_marks if mark >= start)
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def platform_snapshot(db: Session, orgs: list[Organization], transactions: list[LedgerTransaction], verification_results: list[dict]) -> dict:
+    today = datetime.now(timezone.utc).date()
+    month_start = today.replace(day=1)
+    week = [today - timedelta(days=offset) for offset in range(6, -1, -1)]
+    week_counts = {day: 0 for day in week}
+    payments_this_month = 0
+    for tx in transactions:
+        if tx.status != "settled" or tx.kind not in _PAYMENT_KINDS or tx.created_at is None:
+            continue
+        day = _as_utc(tx.created_at).date()
+        if day >= month_start and day.month == today.month and day.year == today.year:
+            payments_this_month += 1
+        if day in week_counts:
+            week_counts[day] += 1
+    user_counts = {
+        org_id: count
+        for org_id, count in db.execute(
+            select(User.organization_id, func.count())
+            .where(User.organization_id.is_not(None))
+            .group_by(User.organization_id)
+        ).all()
+    }
+    debit_total, credit_total = db.execute(
+        select(
+            func.coalesce(func.sum(JournalEntry.debit), 0),
+            func.coalesce(func.sum(JournalEntry.credit), 0),
+        )
+    ).one()
+    ledger_balanced = Decimal(str(debit_total)) == Decimal(str(credit_total))
+    audit_chain_intact = all(result.get("valid") for result in verification_results)
+    return {
+        "organization_count": len(orgs),
+        "payments_this_month": payments_this_month,
+        "subscription_billed": False,
+        "services_up": ledger_balanced and audit_chain_intact,
+        "organizations": [
+            {
+                "id": org.id,
+                "name": org.name,
+                "plan": org.plan,
+                "users": int(user_counts.get(org.id, 0)),
+                "status": org.status,
+            }
+            for org in sorted(orgs, key=lambda org: org.name.lower())
+        ],
+        "uptime_minutes": int((time.monotonic() - _PROCESS_STARTED) // 60),
+        "ledger_balanced": ledger_balanced,
+        "audit_chain_intact": audit_chain_intact,
+        "failed_logins_today": failed_logins_today(),
+        "payments_this_week": [
+            {"date": day.isoformat(), "label": day.strftime("%a"), "count": week_counts[day]}
+            for day in week
+        ],
+    }
+
+
 def audit(db: Session, user: User, action: str, obj_type: str, obj_id: str, details: dict) -> None:
     db.add(
         AuditEvent(
@@ -100,22 +205,165 @@ def health():
     return {"status": "ok", "mode": "local-simulation"}
 
 
-@app.post("/api/auth/login", response_model=TokenOutput)
+@app.get("/api/auth/captcha")
+@limiter.limit("30/minute")
+def auth_captcha(request: Request, response: Response):
+    from app.captcha import issue
+
+    response.headers["Cache-Control"] = "no-store"
+    challenge_id, answer, image_png = issue()
+    # #region agent log
+    try:
+        import json
+        import time
+        from pathlib import Path
+        with Path(r"d:\AI SAMRAT\25-10-2026\ERP_DUMMY\.cursor\debug-f66c1b.log").open("a", encoding="utf-8") as _log:
+            _log.write(json.dumps({"sessionId": "f66c1b", "runId": "post-fix", "hypothesisId": "I", "location": "main.py:captcha", "message": "issued sum check", "data": {"answer_len": len(answer), "image_len": len(image_png)}, "timestamp": int(time.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
+    return {"captcha_id": challenge_id, "image_png": image_png}
+
+
+@app.post("/api/auth/login", response_model=LoginOutput)
 @limiter.limit("10/minute")
 def login(
     request: Request,
+    response: Response,
     form: Annotated[OAuth2PasswordRequestForm, Depends()],
+    captcha_id: Annotated[str, Form()] = "",
+    captcha_answer: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ):
+    from app.captcha import verify as verify_captcha
+
+    response.headers["Cache-Control"] = "no-store"
     user = db.scalar(select(User).where(func.lower(User.email) == form.username.lower()))
-    if user is None or not user.is_active or not verify_password(form.password, user.password_hash):
+    password_ok = user is not None and verify_password(form.password, user.password_hash)
+    # #region agent log
+    try:
+        import json
+        import time
+        from pathlib import Path
+        with Path(r"d:\AI SAMRAT\25-10-2026\ERP_DUMMY\.cursor\debug-f66c1b.log").open("a", encoding="utf-8") as _log:
+            _log.write(json.dumps({"sessionId": "f66c1b", "hypothesisId": "C", "location": "main.py:login", "message": "login attempt", "data": {"known_user": user is not None, "active": bool(user and user.is_active), "password_len": len(form.password), "password_ok": password_ok}, "timestamp": int(time.time() * 1000)}) + "\n")
+            _log.write(json.dumps({"sessionId": "f66c1b", "runId": "post-fix", "hypothesisId": "P", "location": "main.py:login", "message": "password compare", "data": {"matches_expected": form.password == "LocalDemoPass123!", "hash_len": len(user.password_hash) if user and user.password_hash else 0, "hash_prefix": (user.password_hash[:12] if user and user.password_hash else ""), "db": get_settings().database_url}, "timestamp": int(time.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
+    captcha_ok = verify_captcha(captcha_id, captcha_answer)
+    if not captcha_ok:
+        stage = "captcha_failed"
+    elif user is None or not user.is_active or not password_ok:
+        stage = "password_failed"
+    elif user.pin_hash:
+        stage = "mfa_verify"
+    else:
+        stage = "mfa_setup"
+    # #region agent log
+    try:
+        import json
+        import time
+        from pathlib import Path
+        with Path(r"d:\AI SAMRAT\25-10-2026\ERP_DUMMY\.cursor\debug-f66c1b.log").open("a", encoding="utf-8") as _log:
+            _log.write(json.dumps({"sessionId": "f66c1b", "runId": "post-fix", "hypothesisId": "E", "location": "main.py:login", "message": "login stage", "data": {"captcha_ok": captcha_ok, "password_ok": password_ok, "stage": stage, "totp_enabled": bool(user and user.totp_enabled), "pin_set": bool(user and user.pin_hash)}, "timestamp": int(time.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
+    if not captcha_ok:
+        record_failed_login()
+        raise HTTPException(status_code=400, detail="The check code doesn't match. Enter the new one shown in the image.")
+    if user is None or not user.is_active or not password_ok:
+        record_failed_login()
         raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    if not user.pin_hash:
+        return LoginOutput(mfa_setup_required=True, mfa_token=create_mfa_token(user, "mfa_setup"))
+    return LoginOutput(mfa_required=True, mfa_token=create_mfa_token(user, "mfa_verify"))
+
+
+@app.post("/api/auth/mfa", response_model=TokenOutput)
+@limiter.limit("8/minute")
+def confirm_mfa(data: MfaInput, request: Request, response: Response, db: Session = Depends(get_db)):
+    from app.security import hash_password
+
+    response.headers["Cache-Control"] = "no-store"
+    claims = read_token_claims(data.mfa_token)
+    purpose = claims.get("purpose")
+    if purpose not in {"mfa_setup", "mfa_verify"}:
+        raise HTTPException(status_code=401, detail="This verification step has expired. Sign in again.")
+    try:
+        user_id = int(claims.get("sub", ""))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="This verification step has expired. Sign in again.") from None
+    user = db.get(User, user_id)
+    weak_pin = len(set(data.code)) == 1 or data.code == "654321"
+    pin_matches = bool(
+        user and user.is_active and user.pin_hash and verify_password(data.code, user.pin_hash)
+    )
+    code_ok = bool(user and user.is_active and ((purpose == "mfa_setup" and not weak_pin) or (purpose == "mfa_verify" and pin_matches)))
+    # #region agent log
+    try:
+        import json
+        import time
+        from pathlib import Path
+        with Path(r"d:\AI SAMRAT\25-10-2026\ERP_DUMMY\.cursor\debug-f66c1b.log").open("a", encoding="utf-8") as _log:
+            _log.write(json.dumps({"sessionId": "f66c1b", "runId": "post-fix", "hypothesisId": "F", "location": "main.py:mfa", "message": "second step", "data": {"purpose": purpose, "active": bool(user and user.is_active), "code_len": len(data.code), "code_ok": code_ok, "weak_pin": weak_pin}, "timestamp": int(time.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="This verification step has expired. Sign in again.")
+    if purpose == "mfa_setup":
+        if weak_pin:
+            raise HTTPException(status_code=422, detail="Choose a sign-in code that is not all one digit or 654321.")
+        user.pin_hash = hash_password(data.code)
+        audit(db, user, "account.mfa_enabled", "user", str(user.id), {})
+        db.commit()
+        return {"access_token": create_access_token(user)}
+    if not pin_matches:
+        record_failed_login()
+        raise HTTPException(status_code=401, detail="That sign-in code is incorrect.")
     return {"access_token": create_access_token(user)}
 
 
 @app.get("/api/auth/me", response_model=UserOutput)
-def me(user: Annotated[User, Depends(current_user)]):
-    return user
+def me(user: Annotated[User, Depends(current_user)], db: Session = Depends(get_db)):
+    org = db.get(Organization, user.organization_id) if user.organization_id is not None else None
+    return UserOutput(
+        id=user.id, email=user.email, full_name=user.full_name, role=user.role,
+        organization_id=user.organization_id, organization_name=org.name if org else None,
+    )
+
+
+@app.post("/api/auth/change-password")
+def change_password(
+    data: PasswordChangeInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    same_password = data.new_password == data.current_password
+    current_matches = verify_password(data.current_password, user.password_hash)
+    # #region agent log
+    try:
+        import json
+        import time
+        from pathlib import Path
+        with Path(r"d:\AI SAMRAT\25-10-2026\ERP_DUMMY\.cursor\debug-f66c1b.log").open("a", encoding="utf-8") as _log:
+            _log.write(json.dumps({"sessionId": "f66c1b", "hypothesisId": "B", "location": "main.py:change_password", "message": "password check", "data": {"user_id": user.id, "role": user.role, "current_len": len(data.current_password), "new_len": len(data.new_password), "same_password": same_password, "current_matches": current_matches}, "timestamp": int(time.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
+    if same_password:
+        raise HTTPException(status_code=422, detail="Choose a password that is different from the current one.")
+    if not current_matches:
+        raise HTTPException(status_code=400, detail="Current password is incorrect.")
+    from app.security import hash_password
+
+    user.password_hash = hash_password(data.new_password)
+    user.provisioned_password = None
+    audit(db, user, "account.password_changed", "user", str(user.id), {})
+    db.commit()
+    return {"changed": True}
 
 
 @app.get("/api/organizations")
@@ -161,6 +409,7 @@ def create_organization_admin(
         email=email,
         full_name=data.full_name.strip(),
         password_hash=hash_password(data.password),
+        provisioned_password=data.password,
         role="org_admin",
         organization_id=org_id,
     )
@@ -169,6 +418,33 @@ def create_organization_admin(
     audit(db, user, "organization.admin_created", "user", str(admin.id), {"organization_id": org_id})
     db.commit()
     return {"id": admin.id, "email": admin.email, "full_name": admin.full_name, "role": admin.role}
+
+
+@app.get("/api/organization-admins")
+def list_organization_admins(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("super_admin")),
+):
+    admins = db.scalars(select(User).where(User.role == "org_admin").order_by(User.full_name)).all()
+    org_ids = {admin.organization_id for admin in admins if admin.organization_id is not None}
+    org_names = {
+        org.id: org.name
+        for org in db.scalars(select(Organization).where(Organization.id.in_(org_ids))).all()
+    } if org_ids else {}
+    demo_password = settings.demo_password or ""
+    rows = []
+    for admin in admins:
+        password = admin.provisioned_password
+        if password is None and demo_password and verify_password(demo_password, admin.password_hash):
+            password = demo_password
+        rows.append({
+            "id": admin.id,
+            "full_name": admin.full_name,
+            "email": admin.email,
+            "organization_name": org_names.get(admin.organization_id, ""),
+            "password": password,
+        })
+    return rows
 
 
 @app.get("/api/dashboard")
@@ -188,9 +464,10 @@ def dashboard(
             "available_balance": str(sum((token.remaining for token in all_tokens), Decimal("0"))),
             "rejected_attempts": sum(1 for tx in all_txs if tx.status == "rejected"),
             "expired_funds": str(sum((tx.amount for tx in settled if tx.kind == "expiry_return"), Decimal("0"))),
-            "escrow_balance": str(sum((t.remaining for t in all_tokens if "escrow" in db.get(Policy, t.policy_id).name.lower()), Decimal("0"))),
+            "escrow_balance": str(sum((t.remaining for t in all_tokens if is_escrow_token(db, t)), Decimal("0"))),
             "verification": {"valid": all(x["valid"] for x in results), "organizations_checked": len(results), "results": results},
             "recent_transactions": [transaction_dict(tx) for tx in sorted(all_txs, key=lambda x: x.id, reverse=True)[:10]],
+            "platform": platform_snapshot(db, orgs, all_txs, results),
         }
     org_id = organization_id(user)
     token_query = select(Token).where(Token.organization_id == org_id)
@@ -220,7 +497,7 @@ def dashboard(
         "available_balance": str(sum((t.remaining for t in tokens), Decimal("0"))),
         "rejected_attempts": sum(1 for tx in txs if tx.status == "rejected"),
         "expired_funds": str(expired),
-        "escrow_balance": str(sum((t.remaining for t in tokens if "escrow" in db.get(Policy, t.policy_id).name.lower()), Decimal("0"))),
+        "escrow_balance": str(sum((t.remaining for t in tokens if is_escrow_token(db, t)), Decimal("0"))),
         "verification": verification,
         "recent_transactions": [transaction_dict(tx) for tx in txs[:10]],
     }
@@ -235,7 +512,7 @@ def transaction_dict(tx: LedgerTransaction) -> dict:
         "to_account": tx.to_account,
         "status": tx.status,
         "reason": tx.reason,
-        "created_at": tx.created_at.isoformat() if tx.created_at else None,
+        "created_at": iso_utc(tx.created_at),
         "record_hash": tx.record_hash,
     }
 
@@ -320,10 +597,14 @@ def create_payment(
         audit(db, user, "payment.rejected", "transaction", str(tx.id), {"reason": reason})
         db.commit()
         return {"transaction": transaction_dict(tx), "approved": False}
-    rejection = "Merchant is not registered for this organization." if merchant is None else None
-    if rejection is None:
-        if not merchant.verified:
-            rejection = "Merchant has not been verified by Finance."
+    if policy.status != "active":
+        rejection = "This spending policy is no longer active."
+    elif merchant is None:
+        rejection = "Merchant is not registered for this organization."
+    elif not merchant.verified:
+        rejection = "Merchant has not been verified by Finance."
+    else:
+        rejection = None
     if rejection is None:
         request_data = {
             "beneficiary_id": user.id,
@@ -419,7 +700,7 @@ def invoice_dict(invoice: Invoice) -> dict:
         "evidence": invoice.evidence,
         "milestone_approved": invoice.milestone_approved,
         "status": invoice.status,
-        "created_at": invoice.created_at.isoformat() if invoice.created_at else None,
+        "created_at": iso_utc(invoice.created_at),
     }
 
 
@@ -632,7 +913,7 @@ def reconciliation_csv(
         return f"'{text}" if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
     for tx in rows:
-        writer.writerow([tx.id, tx.created_at.isoformat(), tx.kind, tx.amount, tx.status,
+        writer.writerow([tx.id, iso_utc(tx.created_at), tx.kind, tx.amount, tx.status,
                          spreadsheet_safe(tx.from_account), spreadsheet_safe(tx.to_account),
                          spreadsheet_safe(tx.reason), tx.record_hash])
     return Response(output.getvalue(), media_type="text/csv",
@@ -768,6 +1049,30 @@ def approve_policy(
     return {"id": policy.id, "name": policy.name, "status": policy.status}
 
 
+@app.post("/api/policies/{policy_id}/status")
+def set_policy_status(
+    policy_id: int,
+    data: PolicyStatusInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("finance")),
+):
+    policy = db.scalar(
+        select(Policy).where(
+            Policy.id == policy_id, Policy.organization_id == organization_id(user)
+        ).with_for_update()
+    )
+    if policy is None:
+        raise HTTPException(status_code=404, detail="Policy was not found.")
+    if policy.status == "pending":
+        raise HTTPException(status_code=409, detail="Approve the pending policy before changing its status.")
+    if policy.status == data.status:
+        raise HTTPException(status_code=409, detail=f"Policy is already {data.status}.")
+    policy.status = data.status
+    audit(db, user, f"policy.{data.status}", "policy", str(policy.id), {})
+    db.commit()
+    return {"id": policy.id, "name": policy.name, "status": policy.status}
+
+
 @app.get("/api/policies")
 def list_policies(
     db: Session = Depends(get_db),
@@ -837,7 +1142,7 @@ def allocate_token(
     )
     audit(db, user, "token.issued", "transaction", str(tx.id), {"owner_id": target.id})
     db.commit()
-    return {"token_uid": token.token_uid, "remaining": str(token.remaining), "valid_until": token.valid_until.isoformat()}
+    return {"token_uid": token.token_uid, "remaining": str(token.remaining), "valid_until": iso_utc(token.valid_until)}
 
 
 @app.get("/api/tokens")
@@ -852,7 +1157,7 @@ def list_tokens(
         {"token_uid": token.token_uid, "owner_id": token.owner_id,
          "policy": db.get(Policy, token.policy_id).name,
          "initial_amount": str(token.initial_amount), "remaining": str(token.remaining),
-         "status": token.status, "valid_until": token.valid_until.isoformat()}
+         "status": token.status, "valid_until": iso_utc(token.valid_until)}
         for token in db.scalars(query.order_by(Token.id.desc())).all()
     ]
 
@@ -939,7 +1244,7 @@ def exception_dict(item: PaymentException) -> dict:
         "justification": item.justification,
         "decision_reason": item.decision_reason,
         "status": item.status,
-        "created_at": item.created_at.isoformat() if item.created_at else None,
+        "created_at": iso_utc(item.created_at),
     }
 
 
@@ -1167,6 +1472,59 @@ def create_vendor(
     audit(db, user, "vendor.created", "user", str(vendor.id), {"role": "vendor"})
     db.commit()
     return {"id": vendor.id, "email": vendor.email, "full_name": vendor.full_name, "role": vendor.role}
+
+
+@app.patch("/api/users/{user_id}/access")
+def set_user_access(
+    user_id: int,
+    data: AccountAccessInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("org_admin")),
+):
+    person = db.get(User, user_id)
+    if (
+        person is None
+        or person.organization_id != organization_id(user)
+        or person.role not in ("employee", "vendor")
+    ):
+        raise HTTPException(status_code=404, detail="That person is not in this organization.")
+    person.is_active = data.is_active
+    audit(db, user, "account.access_changed", "user", str(person.id), {"is_active": data.is_active})
+    db.commit()
+    return {"id": person.id, "email": person.email, "is_active": person.is_active}
+
+
+@app.get("/api/audit")
+def list_audit(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("finance", "org_admin", "super_admin")),
+):
+    statement = select(AuditEvent).order_by(AuditEvent.id.desc()).limit(200)
+    if user.role != "super_admin":
+        statement = statement.where(AuditEvent.organization_id == organization_id(user))
+    rows = db.scalars(statement).all()
+    actor_ids = {row.actor_id for row in rows if row.actor_id is not None}
+    actors = {
+        person.id: person.full_name
+        for person in db.scalars(select(User).where(User.id.in_(actor_ids))).all()
+    } if actor_ids else {}
+    org_ids = {row.organization_id for row in rows if row.organization_id is not None}
+    org_names = {
+        org.id: org.name
+        for org in db.scalars(select(Organization).where(Organization.id.in_(org_ids))).all()
+    } if org_ids else {}
+    return [
+        {
+            "id": row.id,
+            "action": row.action,
+            "object_type": row.object_type,
+            "object_id": row.object_id,
+            "actor_name": actors.get(row.actor_id, "System"),
+            "organization_name": org_names.get(row.organization_id) if row.organization_id is not None else None,
+            "created_at": iso_utc(row.created_at),
+        }
+        for row in rows
+    ]
 
 
 @app.patch("/api/merchants/{merchant_id}/verify")

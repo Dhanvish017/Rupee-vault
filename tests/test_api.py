@@ -117,9 +117,32 @@ def setup_data(Session):
     db.close()
 
 
-def login(client, email):
-    response = client.post("/api/auth/login", data={"username": email, "password": "testing-password-123"})
-    assert response.status_code == 200
+_sign_in_codes: dict[str, str] = {}
+_DEMO_SIGN_IN_CODE = "246810"
+
+
+def captcha_fields():
+    from app.captcha import issue
+
+    challenge_id, answer, _image = issue()
+    return {"captcha_id": challenge_id, "captcha_answer": answer}
+
+
+def finish_login(client, email, password="testing-password-123"):
+    response = client.post("/api/auth/login", data={"username": email, "password": password, **captcha_fields()})
+    if response.status_code != 200:
+        return response
+    body = response.json()
+    if body.get("access_token"):
+        return response
+    if body.get("mfa_setup_required"):
+        _sign_in_codes[email] = _DEMO_SIGN_IN_CODE
+    return client.post("/api/auth/mfa", json={"mfa_token": body["mfa_token"], "code": _sign_in_codes[email]})
+
+
+def login(client, email, password="testing-password-123"):
+    response = finish_login(client, email, password)
+    assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
@@ -331,3 +354,270 @@ def test_reconciliation_exports_are_role_protected(client):
     assert pdf_export.content.startswith(b"%PDF")
     employee_headers = login(http, "employee@test.local")
     assert http.get("/api/reconciliation.csv", headers=employee_headers).status_code == 403
+
+
+def test_me_includes_organization_name(client):
+    http, Session = client
+    setup_data(Session)
+    me = http.get("/api/auth/me", headers=login(http, "employee@test.local")).json()
+    assert me["role"] == "employee"
+    assert me["organization_name"] == "API Test Org"
+
+
+def test_timestamps_are_serialized_with_utc_offset(client):
+    """SQLite returns naive datetimes; the API must still tag them as UTC so the UI shows local time correctly."""
+    http, Session = client
+    setup_data(Session)
+    headers = login(http, "employee@test.local")
+    tokens = http.get("/api/tokens", headers=headers).json()
+    assert tokens and tokens[0]["valid_until"].endswith("+00:00")
+    rows = http.get("/api/transactions", headers=headers).json()["items"]
+    assert rows and rows[0]["created_at"].endswith("+00:00")
+
+
+def test_super_admin_platform_overview(client):
+    http, Session = client
+    setup_data(Session)
+    db = Session()
+    db.add(User(
+        email="superadmin@test.local",
+        full_name="Test Super Admin",
+        password_hash=hash_password("testing-password-123"),
+        role="super_admin",
+    ))
+    db.commit()
+    db.close()
+    rejected = http.post("/api/auth/login", data={
+        "username": "employee@test.local", "password": "wrong-password-123", **captcha_fields(),
+    })
+    assert rejected.status_code == 401
+    body = http.get("/api/dashboard", headers=login(http, "superadmin@test.local")).json()
+    platform = body["platform"]
+    assert platform["organization_count"] == 1
+    assert platform["subscription_billed"] is False
+    assert platform["ledger_balanced"] is True
+    assert platform["audit_chain_intact"] is True
+    assert platform["services_up"] is True
+    assert platform["payments_this_month"] == 0
+    assert platform["failed_logins_today"] >= 1
+    assert len(platform["payments_this_week"]) == 7
+    assert sum(day["count"] for day in platform["payments_this_week"]) == 0
+    org = platform["organizations"][0]
+    assert org["name"] == "API Test Org"
+    assert org["plan"] == "PoC"
+    assert org["status"] == "active"
+    assert org["users"] == 5
+    finance = http.get("/api/dashboard", headers=login(http, "finance@test.local")).json()
+    assert "platform" not in finance
+
+
+def test_dashboard_escrow_balance_uses_milestone_flag_not_policy_name(client):
+    http, Session = client
+    setup_data(Session)
+    db = Session()
+    escrow_policy = db.query(Policy).filter(Policy.name == "Test Vendor Escrow").one()
+    escrow_policy.name = "Vendor Advance Q4"  # no longer contains the word "escrow"
+    db.commit()
+    db.close()
+    dashboard = http.get("/api/dashboard", headers=login(http, "finance@test.local")).json()
+    assert Decimal(dashboard["escrow_balance"]) == Decimal("10000.00")
+
+
+def test_seed_reset_passwords_rehashes_demo_accounts(client, monkeypatch):
+    from app import seed as seed_module
+    from app.security import verify_password
+
+    _, Session = client
+    db = Session()
+    db.add(User(email="employee@erupeer.local", full_name="Demo Employee", role="employee",
+                password_hash=hash_password("OldPassword-123456"), totp_secret="stored-secret", totp_enabled=True,
+                pin_hash="stored-pin"))
+    db.commit()
+    db.close()
+
+    class FakeSettings:
+        demo_password = "NewLocalPassword-987"
+
+    monkeypatch.setattr(seed_module, "get_settings", lambda: FakeSettings())
+    monkeypatch.setattr(seed_module, "SessionLocal", Session)
+    seed_module.reset_demo_passwords()
+    db = Session()
+    user = db.query(User).filter(User.email == "employee@erupeer.local").one()
+    assert verify_password("NewLocalPassword-987", user.password_hash)
+    assert not verify_password("OldPassword-123456", user.password_hash)
+    assert user.totp_secret is None
+    assert user.totp_enabled is False
+    assert user.pin_hash is None
+    db.close()
+
+
+def test_password_change_access_toggle_and_audit(client):
+    http, Session = client
+    setup_data(Session)
+    headers = login(http, "employee@test.local")
+    wrong = http.post("/api/auth/change-password", headers=headers, json={
+        "current_password": "not-the-password", "new_password": "a-brand-new-password",
+    })
+    assert wrong.status_code == 400
+    changed = http.post("/api/auth/change-password", headers=headers, json={
+        "current_password": "testing-password-123", "new_password": "a-brand-new-password",
+    })
+    assert changed.status_code == 200
+    assert finish_login(http, "employee@test.local", "a-brand-new-password").status_code == 200
+    employee_id = http.get("/api/auth/me", headers=headers).json()["id"]
+    admin = login(http, "orgadmin@test.local")
+    turned_off = http.patch(f"/api/users/{employee_id}/access", headers=admin, json={"is_active": False})
+    assert turned_off.status_code == 200
+    assert finish_login(http, "employee@test.local", "a-brand-new-password").status_code == 401
+    assert http.get("/api/auth/me", headers=headers).status_code == 401
+    audit = http.get("/api/audit", headers=admin)
+    assert audit.status_code == 200
+    actions = [row["action"] for row in audit.json()]
+    assert "account.password_changed" in actions
+    assert "account.access_changed" in actions
+    assert http.get("/api/audit", headers=headers).status_code == 401
+
+
+def test_super_admin_sees_audit_across_organizations(client):
+    http, Session = client
+    setup_data(Session)
+    db = Session()
+    db.add(User(
+        email="superadmin@test.local",
+        full_name="Test Super Admin",
+        password_hash=hash_password("testing-password-123"),
+        role="super_admin",
+    ))
+    db.commit()
+    db.close()
+    headers = login(http, "superadmin@test.local")
+    created = http.post("/api/organizations", headers=headers, json={"name": "Second Org"})
+    assert created.status_code == 200
+    org_admin = login(http, "orgadmin@test.local")
+    merchant = http.post("/api/merchants", headers=org_admin, json={
+        "merchant_code": "NEW-TEST", "name": "New Test", "mcc": "4511",
+    })
+    assert merchant.status_code == 200
+    audit = http.get("/api/audit", headers=headers)
+    assert audit.status_code == 200
+    rows = audit.json()
+    created_row = next(row for row in rows if row["action"] == "organization.created")
+    assert created_row["organization_name"] is None
+    assert created_row["actor_name"] == "Test Super Admin"
+    assert any(row["action"] == "merchant.created" and row["organization_name"] == "API Test Org" for row in rows)
+    finance = login(http, "finance@test.local")
+    finance_actions = [row["action"] for row in http.get("/api/audit", headers=finance).json()]
+    assert "merchant.created" in finance_actions
+    assert "organization.created" not in finance_actions
+
+
+def test_super_admin_lists_admin_email_and_temporary_password(client):
+    http, Session = client
+    setup_data(Session)
+    db = Session()
+    db.add(User(
+        email="superadmin@test.local",
+        full_name="Test Super Admin",
+        password_hash=hash_password("testing-password-123"),
+        role="super_admin",
+    ))
+    db.commit()
+    org_id = db.query(Organization).one().id
+    db.close()
+    headers = login(http, "superadmin@test.local")
+    created = http.post(f"/api/organizations/{org_id}/admin", headers=headers, json={
+        "email": "new.admin@test.local",
+        "full_name": "New Admin",
+        "password": "TemporaryAdmin-123",
+    })
+    assert created.status_code == 200
+    assert "password" not in created.json()
+    listed = http.get("/api/organization-admins", headers=headers)
+    assert listed.status_code == 200
+    row = next(item for item in listed.json() if item["email"] == "new.admin@test.local")
+    assert row["password"] == "TemporaryAdmin-123"
+    assert row["full_name"] == "New Admin"
+    assert row["organization_name"] == "API Test Org"
+    assert "password_hash" not in row
+    employee = login(http, "employee@test.local")
+    assert http.get("/api/organization-admins", headers=employee).status_code == 403
+    admin_headers = login(http, "new.admin@test.local", "TemporaryAdmin-123")
+    changed = http.post("/api/auth/change-password", headers=admin_headers, json={
+        "current_password": "TemporaryAdmin-123",
+        "new_password": "ReplacementAdmin-123",
+    })
+    assert changed.status_code == 200
+    updated = next(item for item in http.get("/api/organization-admins", headers=headers).json() if item["email"] == "new.admin@test.local")
+    assert updated["password"] is None
+
+
+def test_retiring_a_policy_rejects_new_payments(client):
+    http, Session = client
+    setup_data(Session)
+    db = Session()
+    policy_id = db.query(Policy).filter(Policy.name == "Test Travel").one().id
+    db.close()
+    finance = login(http, "finance@test.local")
+    retired = http.post(f"/api/policies/{policy_id}/status", headers=finance, json={"status": "inactive"})
+    assert retired.status_code == 200
+    employee = login(http, "employee@test.local")
+    payment = http.post("/api/payments", headers=employee, json={
+        "token_uid": "99999999-8888-4777-8777-666666666666",
+        "merchant_code": "AIR-TEST",
+        "amount": "100.00",
+    })
+    assert payment.status_code == 200
+    assert payment.json()["approved"] is False
+    assert payment.json()["transaction"]["reason"] == "This spending policy is no longer active."
+    assert http.get("/api/ledger/verify", headers=finance).json()["valid"] is True
+
+
+def test_login_requires_captcha_then_authenticator_code(client):
+    http, Session = client
+    setup_data(Session)
+    picture = http.get("/api/auth/captcha")
+    assert picture.status_code == 200
+    body = picture.json()
+    import base64
+
+    image = base64.b64decode(body["image_png"])
+    assert body["captcha_id"] and image.startswith(b"\x89PNG")
+    assert b"<text" not in image and "answer" not in body and "password" not in body
+
+    missing = http.post("/api/auth/login", data={"username": "employee@test.local", "password": "testing-password-123"})
+    assert missing.status_code == 400
+    wrong = http.post("/api/auth/login", data={
+        "username": "employee@test.local",
+        "password": "testing-password-123",
+        **captcha_fields(),
+        "captcha_answer": "ZZZZZ",
+    })
+    assert wrong.status_code == 400
+
+    challenge_id, answer, _svg = __import__("app.captcha", fromlist=["issue"]).issue()
+    reused = {"username": "employee@test.local", "password": "testing-password-123", "captcha_id": challenge_id, "captcha_answer": answer}
+    first = http.post("/api/auth/login", data=reused)
+    assert first.status_code == 200
+    assert first.json()["access_token"] is None
+    assert first.json()["mfa_setup_required"] is True
+    assert first.json()["manual_key"] is None
+    assert first.json()["qr_svg"] is None
+    assert http.post("/api/auth/login", data=reused).status_code == 400
+    assert http.get("/api/auth/me", headers={"Authorization": f"Bearer {first.json()['mfa_token']}"}).status_code == 401
+
+    bad_code = http.post("/api/auth/mfa", json={"mfa_token": first.json()["mfa_token"], "code": "000000"})
+    assert bad_code.status_code == 422
+    assert http.get("/api/auth/me", headers=login(http, "employee@test.local")).status_code == 200
+    second = http.post("/api/auth/login", data={
+        "username": "employee@test.local", "password": "testing-password-123", **captcha_fields(),
+    })
+    assert second.status_code == 200
+    assert second.json()["mfa_required"] is True
+    assert second.json()["manual_key"] is None
+    assert second.json()["qr_svg"] is None
+    confirmed = http.post("/api/auth/mfa", json={
+        "mfa_token": second.json()["mfa_token"],
+        "code": _sign_in_codes["employee@test.local"],
+    })
+    assert confirmed.status_code == 200
+    assert confirmed.json()["access_token"]

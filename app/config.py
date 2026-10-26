@@ -6,7 +6,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    database_url: str = "postgresql+psycopg://localhost/project_eru"
+    # SQLite needs no server and is the zero-setup default for the local PoC.
+    # Point DATABASE_URL at PostgreSQL (see .env.example) for a multi-user demo.
+    database_url: str = "sqlite:///./local_demo.db"
     jwt_secret: str
     access_token_minutes: int = 60
     demo_password: str | None = None
