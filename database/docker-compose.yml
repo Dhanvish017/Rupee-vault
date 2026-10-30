@@ -1,0 +1,24 @@
+# Local PostgreSQL for Project E-Rupee.
+# Data files live under ./data (gitignored).
+#
+# Start:  docker compose -f database/docker-compose.yml up -d
+# Stop:   docker compose -f database/docker-compose.yml down
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: erupee-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5434:5432"
+    environment:
+      POSTGRES_USER: erupee
+      POSTGRES_PASSWORD: erupee_local_pass
+      POSTGRES_DB: project_eru
+    volumes:
+      - ./data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U erupee -d project_eru"]
+      interval: 5s
+      timeout: 5s
+      retries: 10

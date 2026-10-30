@@ -4,17 +4,14 @@
 
 .DESCRIPTION
   - Creates .env from .env.example on first run (with a random JWT secret)
-  - Creates the Python virtual environment and installs dependencies
+  - Creates the Python virtual environment under backend/ and installs dependencies
   - Applies database migrations and seeds the demo organization
   - Installs frontend dependencies
   - Starts the API (http://localhost:8000) and the UI (http://localhost:5173)
-    in two new windows, then opens the UI in your browser.
-
-  Re-running is safe: every step is skipped or no-ops if already done.
 
 .EXAMPLE
   .\start.ps1
-  .\start.ps1 -ResetPasswords     # re-apply DEMO_PASSWORD from .env to the demo accounts
+  .\start.ps1 -ResetPasswords
   .\start.ps1 -NoBrowser
 #>
 param(
@@ -24,6 +21,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+
+$Backend = Join-Path $PSScriptRoot "backend"
+$Database = Join-Path $PSScriptRoot "database"
+$Frontend = Join-Path $PSScriptRoot "frontend"
 
 function Step($text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
 function Fail($text) { Write-Host "`nERROR: $text" -ForegroundColor Red; exit 1 }
@@ -51,35 +52,42 @@ if (-not (Test-Path ".env")) {
     Write-Host ".env created with a random JWT_SECRET. Demo password: LocalDemoPass123!  (edit DEMO_PASSWORD in .env to change it)"
 }
 
-# ---- Python environment ----------------------------------------------------
-if (-not (Test-Path ".venv\Scripts\python.exe")) {
-    Step "Creating Python virtual environment (.venv)"
-    & cmd /c "$python -m venv .venv"
+# ---- Python environment (backend/.venv) ------------------------------------
+$venvPython = Join-Path $Backend ".venv\Scripts\python.exe"
+if (-not (Test-Path $venvPython)) {
+    Step "Creating Python virtual environment (backend\.venv)"
+    & cmd /c "$python -m venv `"$Backend\.venv`""
 }
-$venvPython = ".\.venv\Scripts\python.exe"
 
 Step "Installing Python dependencies"
-& $venvPython -m pip install --quiet --disable-pip-version-check -r requirements.txt
+& $venvPython -m pip install --quiet --disable-pip-version-check -r (Join-Path $Backend "requirements.txt")
 if ($LASTEXITCODE -ne 0) { Fail "pip install failed." }
 
-# ---- Database --------------------------------------------------------------
-Step "Applying database migrations"
-& $venvPython -m alembic upgrade head
-if ($LASTEXITCODE -ne 0) { Fail "Database migration failed. If you use PostgreSQL, check DATABASE_URL in .env and that the server is running." }
-
-Step "Seeding demo data (no-op if already seeded)"
-& $venvPython -m app.seed
-if ($LASTEXITCODE -ne 0) { Fail "Seeding failed. Check DEMO_PASSWORD in .env (minimum 12 characters)." }
+# ---- Database (PostgreSQL only) --------------------------------------------
+$dbUrl = ""
+if (Test-Path ".env") {
+    $dbUrl = (Get-Content ".env" | Where-Object { $_ -match "^DATABASE_URL=" } | Select-Object -First 1)
+}
+if ($dbUrl -notmatch "postgresql") {
+    Fail "DATABASE_URL in .env must be PostgreSQL (postgresql+psycopg://...). See .env.example, then run .\database\setup_postgres.ps1"
+}
+Step "Ensuring PostgreSQL database exists, migrates, and seeds"
+& $venvPython (Join-Path $Database "bootstrap.py")
+if ($LASTEXITCODE -ne 0) {
+    Fail "PostgreSQL setup failed. Run .\database\setup_postgres.ps1 (install/start Postgres first)."
+}
 
 if ($ResetPasswords) {
     Step "Resetting demo account passwords to DEMO_PASSWORD"
+    Push-Location $Backend
     & $venvPython -m app.seed --reset-passwords
+    Pop-Location
 }
 
 # ---- Frontend --------------------------------------------------------------
-if (-not (Test-Path "frontend\node_modules")) {
+if (-not (Test-Path (Join-Path $Frontend "node_modules"))) {
     Step "Installing frontend dependencies (first run only)"
-    Push-Location frontend
+    Push-Location $Frontend
     & npm install --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) { Pop-Location; Fail "npm install failed." }
     Pop-Location
@@ -87,10 +95,10 @@ if (-not (Test-Path "frontend\node_modules")) {
 
 # ---- Run -------------------------------------------------------------------
 Step "Starting the API on http://localhost:8000 (new window)"
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$PSScriptRoot'; .\.venv\Scripts\Activate.ps1; uvicorn app.main:app --reload"
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$Backend'; .\.venv\Scripts\Activate.ps1; uvicorn app.main:app --reload"
 
 Step "Starting the UI on http://localhost:5173 (new window)"
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$PSScriptRoot\frontend'; npm run dev"
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$Frontend'; npm run dev"
 
 Write-Host ""
 Write-Host "Project E-Rupee is starting." -ForegroundColor Green

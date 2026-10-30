@@ -1,8 +1,16 @@
+// import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-const API = import.meta.env.VITE_API_URL ?? "http://localhost:8000/api";
+import { RoleShell } from "./roles";
+import { ThemeToggle } from "./theme";
+import { useAutoDismiss } from "./useAutoDismiss";
+
+const API = import.meta.env.VITE_API_URL ?? "/api";
 const API_UNREACHABLE = `Cannot reach the API at ${API.replace(/\/api$/, "")}. Start the backend (uvicorn app.main:app --reload) and try again.`;
-type User = { id: number; email: string; full_name: string; role: string; organization_id: number | null; organization_name?: string | null };
+type User = {
+  id: number; email: string; full_name: string; role: string; organization_id: number | null;
+  organization_name?: string | null; credentials_immutable?: boolean;
+};
 type Transaction = {
   id: number; kind: string; amount: string; from_account: string; to_account: string;
   status: string; reason: string | null; created_at: string; record_hash: string;
@@ -12,7 +20,8 @@ type Merchant = { id: number; merchant_code: string; name: string; mcc: string; 
 type MerchantType = { mcc: string; category: string; description: string };
 type Employee = { id: number; email: string; full_name: string; role: string; is_active: boolean };
 type AuditItem = { id: number; action: string; object_type: string; object_id: string; actor_name: string; organization_name?: string | null; created_at: string };
-type Organization = { id: number; name: string; status: string; plan: string };
+type Organization = { id: number; name: string; status: string; plan: string; cin_number?: string | null; gst_number?: string | null };
+type OrgAdminRow = { id: number; full_name: string; email: string; organization_name: string; password: string | null };
 type ExceptionItem = {
   id: number; transaction_id: number; requester_id: number; justification: string;
   decision_reason: string | null; status: string; transaction: Transaction;
@@ -23,7 +32,10 @@ type Invoice = {
   status: string; milestone_approved: boolean;
 };
 type PlatformOrganization = { id: number; name: string; plan: string; users: number; status: string };
-type PlatformWeek = { date: string; label: string; count: number };
+type PlatformWeek = {
+  date: string; label: string; count: number;
+  amount?: string; rejected?: number; escrow?: number; exceptions?: number;
+};
 type PlatformSnapshot = {
   organization_count: number; payments_this_month: number; subscription_billed: boolean; services_up: boolean;
   organizations: PlatformOrganization[]; uptime_minutes: number; ledger_balanced: boolean; audit_chain_intact: boolean;
@@ -38,26 +50,35 @@ type Dashboard = {
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
+  const timeoutMs = path === "/auth/me" ? 8000 : 20000;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     response = await fetch(`${API}${path}`, {
       ...init,
+      signal: init.signal ?? controller.signal,
       headers: {
         Authorization: `Bearer ${token}`,
         ...(init.body ? { "Content-Type": "application/json" } : {}),
         ...init.headers,
       },
     });
-  } catch {
+  } catch (reason) {
+    if (reason instanceof DOMException && reason.name === "AbortError") {
+      throw new Error(API_UNREACHABLE);
+    }
     throw new Error(API_UNREACHABLE);
+  } finally {
+    window.clearTimeout(timer);
   }
-  if (!response.ok) {
-    const data = await response.json().catch(() => null);
-    const detail = data?.detail;
+  const data = await response.json().catch(() => null);
+  if (!response.ok && response.status !== 202) {
+    const detail = data?.detail ?? data?.message ?? data?.code;
     if (response.status === 401) throw new Error("Your session has expired. Please sign in again.");
     if (response.status === 429) throw new Error("Too many requests. Wait a moment and try again.");
     throw new Error(typeof detail === "string" ? detail : `Request failed (${response.status}).`);
   }
-  return response.json() as Promise<T>;
+  return data as T;
 }
 
 const todayInput = (offsetDays = 0) => {
@@ -118,7 +139,7 @@ const roleGuides: Record<string, { title: string; steps: string[] }> = {
   super_admin: {
     title: "Platform view",
     steps: [
-      "Organization → create a local organization, then give it an admin who can sign in with a temporary password.",
+      "Organization → add a local organization, then give it an admin who can sign in with a temporary password.",
       "Subscriptions → change the plan label or suspend an organization.",
       "Audit log → see who changed organizations, admins, subscriptions, and each organization's records.",
     ],
@@ -177,6 +198,24 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [active, setActive] = useState("Overview");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useAutoDismiss(notice, setNotice);
+  useAutoDismiss(error, setError);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    // const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileNavOpen(false); };
+    const onKey = (event: globalThis.KeyboardEvent) => {
+  if (event.key === "Escape") setMobileNavOpen(false);
+};
+    window.addEventListener("keydown", onKey);
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previous;
+    };
+  }, [mobileNavOpen]);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [transactionTotal, setTransactionTotal] = useState(0);
@@ -239,28 +278,40 @@ export default function App() {
 
   useEffect(() => {
     if (!token) return;
-    api<User>("/auth/me", token)
+    const requested = token;
+    let active = true;
+    api<User>("/auth/me", requested)
       .then((currentUser) => {
+        if (!active) return;
+        setError("");
         if (!routed.current) {
           routed.current = true;
-          const page = homePage[currentUser.role] ?? "Overview";
-          setActive(page);
-          openPage(page);
-          // #region agent log
-          fetch("http://127.0.0.1:7684/ingest/a6430dc9-e36b-4f2f-839c-c8fd8b718fa4", { method: "POST", headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "f66c1b" }, body: JSON.stringify({ sessionId: "f66c1b", location: "App.tsx:route", message: "opened role home", data: { role: currentUser.role, page, hash: location.hash }, timestamp: Date.now(), hypothesisId: "D", runId: "post-fix" }) }).catch(() => {});
-          // #endregion
+          const page = currentUser.role === "super_admin" ? homePage.super_admin : "Overview";
+          if (currentUser.role === "super_admin") {
+            setActive(page);
+            openPage(page);
+          }
         }
-        return load(token, currentUser);
+        if (currentUser.role !== "super_admin") {
+          setUser(currentUser);
+          return;
+        }
+        return load(requested, currentUser);
       })
       .catch((reason: Error) => {
+        if (!active || localStorage.getItem("erupeer-token") !== requested) return;
         setError(reason.message);
-        // Only an invalid/expired session should sign the user out; transient
-        // failures (API restarting, throttling) keep the session and show the error.
-        if (reason.message.startsWith("Your session has expired")) {
+        // Expired sessions, or an unreachable API during sign-in, should not leave
+        // the user stuck on "Signing you in…".
+        if (
+          reason.message.startsWith("Your session has expired")
+          || reason.message.startsWith("Cannot reach the API")
+        ) {
           localStorage.removeItem("erupeer-token");
           setToken("");
         }
       });
+    return () => { active = false; };
   }, [token, load, retry]);
 
   useEffect(() => {
@@ -269,31 +320,6 @@ export default function App() {
       openPage("Organization");
     }
   }, [user, active]);
-
-  useEffect(() => {
-    const bar = document.querySelector(".bank-bar");
-    const page = document.querySelector(".login-page, .app-shell");
-    if (!bar || !page) return;
-    const barStyle = getComputedStyle(bar);
-    const card = document.querySelector(".login-card");
-    // #region agent log
-    fetch("http://127.0.0.1:7684/ingest/a6430dc9-e36b-4f2f-839c-c8fd8b718fa4", { method: "POST", headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "f66c1b" }, body: JSON.stringify({ sessionId: "f66c1b", location: "App.tsx:theme", message: "banking chrome", data: { barBg: barStyle.backgroundColor, barColor: barStyle.color, barWidth: bar.clientWidth, pageWidth: page.clientWidth, fullWidthBar: bar.clientWidth >= page.clientWidth - 2, cardRadius: card ? getComputedStyle(card).borderRadius : "" }, timestamp: Date.now(), hypothesisId: "T", runId: "post-fix" }) }).catch(() => {});
-    // #endregion
-  }, [token, user]);
-
-  useEffect(() => {
-    const card = document.querySelector(".login-card");
-    const brand = document.querySelector(".bank-brand");
-    if (!card || !brand) return;
-    const earlyOpacity = getComputedStyle(card).opacity;
-    const timer = window.setTimeout(() => {
-      const cardStyle = getComputedStyle(card);
-      // #region agent log
-      fetch("http://127.0.0.1:7684/ingest/a6430dc9-e36b-4f2f-839c-c8fd8b718fa4", { method: "POST", headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "f66c1b" }, body: JSON.stringify({ sessionId: "f66c1b", location: "App.tsx:motion", message: "entrance motion", data: { reduced: window.matchMedia("(prefers-reduced-motion: reduce)").matches, name: cardStyle.animationName, duration: cardStyle.animationDuration, earlyOpacity, midOpacity: cardStyle.opacity, brandDuration: getComputedStyle(brand).animationDuration }, timestamp: Date.now(), hypothesisId: "M", runId: "post-fix" }) }).catch(() => {});
-      // #endregion
-    }, 140);
-    return () => window.clearTimeout(timer);
-  }, [token, user]);
 
   const refresh = async () => {
     if (!token || !user) return;
@@ -305,6 +331,7 @@ export default function App() {
     localStorage.removeItem("erupeer-token");
     setToken("");
     setUser(null);
+    setError("");
     setDashboard(null);
     setActive("Overview");
     setMobileNavOpen(false);
@@ -340,12 +367,30 @@ export default function App() {
     });
   }
 
+  if (token && !user && !error) {
+    return <main className="login-page">
+      <header className="bank-bar">
+        <div className="brand bank-brand"><span className="brand-mark">₹</span><span><strong>E-Rupee</strong><small>DIGITAL RUPEE</small></span></div>
+        <div className="bank-bar-actions">
+          <span className="bank-bar-label">Corporate expense control</span>
+        </div>
+      </header>
+      <ThemeToggle />
+      <div className="login-layout login-layout-single">
+        <section className="login-card"><h1>Signing you in…</h1><p className="muted">Checking your account and opening the right workspace.</p></section>
+      </div>
+      <footer className="bank-foot">Local simulation only. This is not a real banking service.</footer>
+    </main>;
+  }
   if (token && !user && error) {
     return <main className="login-page">
       <header className="bank-bar">
         <div className="brand bank-brand"><span className="brand-mark">₹</span><span><strong>E-Rupee</strong><small>DIGITAL RUPEE</small></span></div>
-        <span className="bank-bar-label">Corporate expense control</span>
+        <div className="bank-bar-actions">
+          <span className="bank-bar-label">Corporate expense control</span>
+        </div>
       </header>
+      <ThemeToggle />
       <div className="login-layout login-layout-single">
         <section className="login-card">
           <h1>Couldn't load your workspace</h1>
@@ -364,20 +409,21 @@ export default function App() {
       localStorage.setItem("erupeer-token", accessToken);
       routed.current = false;
       setMobileNavOpen(false);
+      setError("");
+      setUser(null);
       setToken(accessToken);
     }} />;
   }
-  const orgLabel = user.organization_name ?? (user.role === "super_admin" ? "Platform administration" : "Your organization");
+  if (user.role !== "super_admin") {
+    return <RoleShell user={user} token={token} onLogout={logout} />;
+  }
 
-  const navigation = ["Overview", "Transactions",
-    ...(user.role === "finance" || user.role === "org_admin" || user.role === "vendor" ? ["Invoices & escrow"] : []),
-    ...(user.role === "finance" ? ["Approvals"] : []),
-    ...(user.role === "finance" || user.role === "org_admin" ? ["Audit log"] : []),
-    ...(user.role === "org_admin" ? ["Organization"] : []),
-    ...(user.role === "super_admin" ? ["Organization", "Subscriptions", "Audit log"] : [])];
+  const orgLabel = user.organization_name ?? "Platform administration";
+  const navigation = ["Overview", "Transactions", "Organization", "Subscriptions", "Audit log"];
 
   return (
     <div className="app-shell">
+      <ThemeToggle />
       <header className="bank-bar">
         <a className="brand bank-brand" href="#" aria-label="Project E-Rupee home">
           <span className="brand-mark">₹</span><span><strong>E-Rupee</strong><small>DIGITAL RUPEE</small></span>
@@ -386,7 +432,9 @@ export default function App() {
           <div className="profile">
             <div className="avatar" aria-hidden="true">{user.full_name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</div>
             <div className="profile-copy"><strong>{user.full_name}</strong><small>{roleName[user.role] ?? user.role}</small></div>
-            <button className="quiet-button" onClick={() => setPasswordOpen((open) => !open)}>{passwordOpen ? "Close" : "Password"}</button>
+            {!user.credentials_immutable && (
+              <button className="quiet-button" onClick={() => setPasswordOpen((open) => !open)}>{passwordOpen ? "Close" : "Password"}</button>
+            )}
             <button className="quiet-button" onClick={logout}>Sign out</button>
           </div>
           <button
@@ -401,7 +449,8 @@ export default function App() {
           </button>
         </div>
       </header>
-      <div className="workspace">
+      <div className={`workspace${mobileNavOpen ? " nav-open" : ""}`}>
+      {mobileNavOpen && <button type="button" className="nav-backdrop" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
       <aside className={`sidebar ${mobileNavOpen ? "mobile-nav-open" : ""}`}>
         <p className="nav-caption">SERVICES</p>
         <nav id="primary-navigation" aria-label="Main navigation">
@@ -411,7 +460,6 @@ export default function App() {
         </nav>
         <div className="sidebar-foot">
           <span className="simulation-badge"><span /> SIMULATION</span>
-          <p>This is a local PoC. No real money or RBI network is connected.</p>
         </div>
       </aside>
       <main className="main-area">
@@ -419,7 +467,6 @@ export default function App() {
           <div className="page-title" key={active}><span className="eyebrow">{orgLabel.toUpperCase()}</span><h1>{active}</h1></div>
         </header>
         <div className="content">
-          <div className="simulation-banner"><strong>LOCAL SIMULATION</strong><span>Programmable controls, signed records, and balances are simulated for demonstration only.</span></div>
           {passwordOpen && <PasswordPanel working={working} action={action} onClose={() => setPasswordOpen(false)} />}
           {error && <div className="alert error" role="alert">{error}</div>}
           {notice && <div className="alert success" role="status">{notice}</div>}
@@ -432,9 +479,7 @@ export default function App() {
               success: "Expiry processed. Any returned balances are recorded as expiry_return transactions.",
             })} onRefresh={refresh} />}
           {active === "Transactions" && <section className="panel">
-            <div className="panel-heading"><div><h2>Transaction history</h2><p>Search and filter signed ledger activity.</p></div>
-              <div className={`verify-pill ${dashboard?.verification.valid ? "good" : "bad"}`}>{dashboard?.verification.valid ? "Ledger verified" : "Verification issue"}</div>
-            </div>
+            <div className="panel-heading"><div><h2>Transaction history</h2><p>Search and filter signed ledger activity.</p></div></div>
             <form className="filters" onSubmit={filterTransactions}>
               <label>Search<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Merchant, account, reason" /></label>
               <label>Status<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="">All statuses</option><option value="settled">Settled</option><option value="rejected">Rejected</option></select></label>
@@ -442,22 +487,14 @@ export default function App() {
               <label>To<input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} /></label>
               <button className="button secondary" type="submit">Apply filters</button>
             </form>
-            <TransactionTable rows={transactions} onException={user.role === "employee" ? (row) => {
-              const justification = window.prompt(
-                `Why should Finance allow this ${money(row.amount)} payment as a one-time exception?\n(Rejected because: ${row.reason ?? "policy rule"})`,
-                "Business need: please review this rejected merchant payment for a one-time exception.",
-              );
-              if (justification === null) return;
-              if (justification.trim().length < 8) { setError("Please give a short justification (at least 8 characters)."); return; }
-              void action("/exceptions", { transaction_id: row.id, justification: justification.trim() }, "POST", { success: "Review request sent to Finance." });
-            } : undefined} />
+            <TransactionTable rows={transactions} />
             <div className="pagination"><span>{transactionTotal} records</span><div>
               <button className="button secondary" disabled={page === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>Previous</button>
               <span> Page {page + 1} </span>
               <button className="button secondary" disabled={(page + 1) * 10 >= transactionTotal} onClick={() => setPage((value) => value + 1)}>Next</button>
             </div></div>
           </section>}
-          {active === "Approvals" && user.role === "finance" && <div className="stack-layout">
+          {active === "Approvals" && <div className="stack-layout">
           <section className="panel"><div className="panel-heading"><div><h2>Merchant verification</h2><p>Unverified merchants cannot receive policy-authorized payments.</p></div></div>
             {merchants.filter((merchant) => !merchant.verified).length === 0 ? <p className="empty">All registered merchants are verified.</p> :
               merchants.filter((merchant) => !merchant.verified).map((merchant) => <article className="exception-card" key={merchant.id}><div><strong>{merchant.name}</strong><span>{merchant.merchant_code} · MCC {merchant.mcc}</span></div><button className="button secondary" disabled={working} onClick={() => action(`/merchants/${merchant.id}/verify`, undefined, "PATCH", { success: `${merchant.name} is verified and can be added to policies.` })}>Verify merchant</button></article>)}
@@ -493,11 +530,10 @@ export default function App() {
             </article>)}
           </section>
           </div>}
-          {active === "Audit log" && <AuditPanel rows={audit} platform={user.role === "super_admin"} />}
+          {active === "Audit log" && <AuditPanel rows={audit} platform />}
           {active === "Invoices & escrow" && <InvoicesPanel user={user} invoices={invoices} tokens={tokens} working={working} action={action} />}
-          {active === "Organization" && user.role === "org_admin" && <OrganizationPanel merchants={merchants} employees={employees} policies={policies} tokens={tokens} working={working} action={action} />}
-          {user.role === "super_admin" && (active === "Organization" || active === "Organizations" || active === "Admins" || active === "Platform") && <PlatformPanel section="organization" organizations={organizations} working={working} action={action} />}
-          {active === "Subscriptions" && <PlatformPanel section="subscriptions" organizations={organizations} working={working} action={action} />}
+          {(active === "Organization" || active === "Organizations" || active === "Admins" || active === "Platform") && <PlatformPanel section="organization" organizations={organizations} working={working} action={action} token={token} />}
+          {active === "Subscriptions" && <PlatformPanel section="subscriptions" organizations={organizations} working={working} action={action} token={token} />}
           </div>
           <footer className="page-footer">Project E-Rupee PoC <span>·</span> Local simulation only <span>·</span> API-backed role controls</footer>
         </div>
@@ -510,29 +546,36 @@ export default function App() {
 type LoginChallenge = {
   access_token?: string | null;
   mfa_required?: boolean;
-  mfa_setup_required?: boolean;
   mfa_token?: string | null;
-  manual_key?: string | null;
-  qr_svg?: string | null;
+  email_hint?: string | null;
+  delivery_mode?: string | null;
 };
 
 function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
+  useAutoDismiss(error, setError);
   const [working, setWorking] = useState(false);
   const [captcha, setCaptcha] = useState<{ id: string; png: string } | null>(null);
+  const [captchaLoading, setCaptchaLoading] = useState(false);
   const [captchaAnswer, setCaptchaAnswer] = useState("");
-  const [step, setStep] = useState<"credentials" | "setup" | "code">("credentials");
+  const [step, setStep] = useState<"credentials" | "code">("credentials");
   const [mfaToken, setMfaToken] = useState("");
   const [otp, setOtp] = useState("");
-  const [confirmOtp, setConfirmOtp] = useState("");
+  const [emailHint, setEmailHint] = useState("");
 
   const loadCaptcha = useCallback(async () => {
-    const response = await fetch(`${API}/auth/captcha`);
-    if (!response.ok) throw new Error("The check code could not be loaded. Try again in a moment.");
-    const data = await response.json() as { captcha_id: string; image_png: string };
-    setCaptcha({ id: data.captcha_id, png: data.image_png });
+    setCaptchaLoading(true);
+    setCaptcha(null);
     setCaptchaAnswer("");
+    try {
+      const response = await fetch(`${API}/auth/captcha`, { cache: "no-store" });
+      if (!response.ok) throw new Error("The check code could not be loaded. Try again in a moment.");
+      const data = await response.json() as { captcha_id: string; image_png: string };
+      setCaptcha({ id: data.captcha_id, png: data.image_png });
+    } finally {
+      setCaptchaLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -551,7 +594,7 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
     setWorking(true);
     const form = new FormData(event.currentTarget);
     try {
-      if (!captcha) throw new Error("Wait for the check code image, then try again.");
+      if (!captcha || captchaLoading) throw new Error("Wait for the check code image, then try again.");
       let response: Response;
       try {
         response = await fetch(`${API}/auth/login`, {
@@ -572,19 +615,15 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
         throw new Error(await readError(response, "Email or password is incorrect."));
       }
       const result = await response.json() as LoginChallenge;
-      const next = result.mfa_setup_required ? "setup" : result.mfa_required ? "code" : "signed-in";
-      // #region agent log
-      fetch("http://127.0.0.1:7684/ingest/a6430dc9-e36b-4f2f-839c-c8fd8b718fa4", { method: "POST", headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "f66c1b" }, body: JSON.stringify({ sessionId: "f66c1b", location: "App.tsx:login", message: "login challenge", data: { next, hasToken: Boolean(result.access_token), hasQr: Boolean(result.qr_svg) }, timestamp: Date.now(), hypothesisId: "G", runId: "post-fix" }) }).catch(() => {});
-      // #endregion
       if (result.access_token) {
         onSuccess(result.access_token);
         return;
       }
       if (!result.mfa_token) throw new Error("Sign-in could not continue. Try again.");
       setMfaToken(result.mfa_token);
+      setEmailHint(result.email_hint ?? "");
       setOtp("");
-      setConfirmOtp("");
-      setStep(result.mfa_setup_required ? "setup" : "code");
+      setStep("code");
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -597,11 +636,7 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
     setError("");
     const code = otp.replace(/\D/g, "");
     if (code.length !== 6) {
-      setError("Enter a 6-digit sign-in code.");
-      return;
-    }
-    if (step === "setup" && code !== confirmOtp.replace(/\D/g, "")) {
-      setError("The two sign-in codes do not match.");
+      setError("Enter the 6-digit code from your email.");
       return;
     }
     setWorking(true);
@@ -618,10 +653,32 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
       }
       if (!response.ok) throw new Error(await readError(response, "That code is incorrect."));
       const result = await response.json() as { access_token: string };
-      // #region agent log
-      fetch("http://127.0.0.1:7684/ingest/a6430dc9-e36b-4f2f-839c-c8fd8b718fa4", { method: "POST", headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "f66c1b" }, body: JSON.stringify({ sessionId: "f66c1b", location: "App.tsx:mfa", message: "second step accepted", data: { step, hasToken: Boolean(result.access_token) }, timestamp: Date.now(), hypothesisId: "G", runId: "post-fix" }) }).catch(() => {});
-      // #endregion
       onSuccess(result.access_token);
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function resendCode() {
+    setError("");
+    setWorking(true);
+    try {
+      let response: Response;
+      try {
+        response = await fetch(`${API}/auth/mfa/resend`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mfa_token: mfaToken }),
+        });
+      } catch {
+        throw new Error(API_UNREACHABLE);
+      }
+      if (!response.ok) throw new Error(await readError(response, "Could not resend the code."));
+      const result = await response.json() as { email_hint?: string };
+      if (result.email_hint) setEmailHint(result.email_hint);
+      setOtp("");
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -633,7 +690,7 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
     setStep("credentials");
     setMfaToken("");
     setOtp("");
-    setConfirmOtp("");
+    setEmailHint("");
     setError("");
     loadCaptcha().catch((reason: Error) => setError(reason.message));
   }
@@ -641,8 +698,11 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
   return <main className="login-page">
     <header className="bank-bar">
       <div className="brand bank-brand"><span className="brand-mark">₹</span><span><strong>E-Rupee</strong><small>DIGITAL RUPEE</small></span></div>
-      <span className="bank-bar-label">Corporate expense control</span>
+      <div className="bank-bar-actions">
+        <span className="bank-bar-label">Corporate expense control</span>
+      </div>
     </header>
+    <ThemeToggle />
     <div className="login-layout">
       <section className="login-intro">
         <p className="eyebrow">DIGITAL RUPEE</p>
@@ -650,17 +710,17 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
         <ul className="login-points">
           <li><strong>Rules before the debit</strong><span>A payment settles only when the merchant and amount match the policy on that balance.</span></li>
           <li><strong>A signed record</strong><span>Allocations, payments, and returns are written as ledger entries you can trace.</span></li>
-          <li><strong>Two steps</strong><span>Work email and password, then a 6-digit sign-in code you choose. No phone app.</span></li>
+          <li><strong>Two steps</strong><span>Work email and password, then a 6-digit code we send to that same email address.</span></li>
         </ul>
       </section>
       <section className="login-card">
       <p className="eyebrow">SECURE SIGN-IN</p>
-      <h1>{step === "credentials" ? "Sign in" : "Two-step verification"}</h1>
-      <p className="muted">
-        {step === "credentials" && "Step 1 is your password and the sum in the picture. Step 2 is your 6-digit sign-in code."}
-        {step === "setup" && "Create a 6-digit sign-in code for this account. You will enter it after your password each time."}
-        {step === "code" && "Enter the 6-digit sign-in code you created for this account."}
-      </p>
+      <h1>{step === "credentials" ? "Sign in" : "Email verification"}</h1>
+      {step === "code" && <p className="muted">
+        {emailHint
+          ? `We sent a 6-digit verification code to ${emailHint}. Enter it below to finish signing in.`
+          : "Enter the 6-digit verification code sent to your email."}
+      </p>}
       {error && <div className="alert error" role="alert">{error}</div>}
       {step === "credentials" ? <form onSubmit={submitCredentials} className="stack-form">
         <label>Email address<input type="email" name="email" autoComplete="username" required placeholder="name@organization.local" /></label>
@@ -671,33 +731,27 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
           </div>
         </label>
         <div className="check-code">
-          <span>Security check</span>
+          <span id="captcha-label">Security check</span>
           <div className="captcha-row">
-            {captcha ? <img alt="Security check" src={`data:image/png;base64,${captcha.png}`} onLoad={(event) => {
-              const img = event.currentTarget;
-              // #region agent log
-              fetch("http://127.0.0.1:7684/ingest/a6430dc9-e36b-4f2f-839c-c8fd8b718fa4", { method: "POST", headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "f66c1b" }, body: JSON.stringify({ sessionId: "f66c1b", location: "App.tsx:captcha", message: "check code size", data: { naturalW: img.naturalWidth, naturalH: img.naturalHeight, clientW: img.clientWidth, clientH: img.clientHeight }, timestamp: Date.now(), hypothesisId: "H", runId: "post-fix" }) }).catch(() => {});
-              // #endregion
-            }} /> : <span className="muted">Loading…</span>}
-            <button type="button" className="quiet-button" onClick={() => loadCaptcha().catch((reason: Error) => setError(reason.message))}>New image</button>
+            {captcha ? <img alt="Five-character security code" src={`data:image/png;base64,${captcha.png}`} /> : <span className="captcha-placeholder" aria-live="polite">{captchaLoading ? "Loading code…" : "Code unavailable"}</span>}
+            <button type="button" className="quiet-button captcha-refresh" disabled={captchaLoading || working} onClick={() => loadCaptcha().catch((reason: Error) => setError(reason.message))} aria-label="Get a new security code">
+              <span aria-hidden="true">↻</span>{captchaLoading ? "Loading" : "New code"}
+            </button>
           </div>
-          <input aria-label="Security check" value={captchaAnswer} onChange={(event) => setCaptchaAnswer(event.target.value.replace(/\D/g, "").slice(0, 2))} inputMode="numeric" autoComplete="off" maxLength={2} required placeholder="Type the answer" />
+          <input aria-labelledby="captcha-label" value={captchaAnswer} onChange={(event) => setCaptchaAnswer(event.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 5))} autoComplete="off" maxLength={5} required spellCheck={false} placeholder="Enter the 5 characters" />
         </div>
-        <button className="button primary" type="submit" disabled={working || !captcha}>{working ? "Checking…" : "Continue"}</button>
+        <button className="button primary" type="submit" disabled={working || captchaLoading || !captcha || captchaAnswer.length !== 5}>{working ? "Checking…" : "Continue securely"}</button>
       </form> : <form onSubmit={submitCode} className="stack-form">
-        <label>{step === "setup" ? "Sign-in code" : "Your sign-in code"}
+        <p className="category-note">We sent a 6-digit code to {emailHint || "your email address"}. It expires in five minutes.</p>
+        <label>Email verification code
           <input className="otp-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 digits" required />
         </label>
-        {step === "setup" && <label>Confirm sign-in code
-          <input className="otp-input" inputMode="numeric" autoComplete="off" maxLength={6} value={confirmOtp} onChange={(event) => setConfirmOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Repeat the 6 digits" required />
-        </label>}
-        <button className="button primary" type="submit" disabled={working}>{working ? "Verifying…" : step === "setup" ? "Save code and sign in" : "Verify and sign in"}</button>
+        <button className="button primary" type="submit" disabled={working}>{working ? "Verifying…" : "Verify and sign in"}</button>
+        <button type="button" className="quiet-button" disabled={working} onClick={() => void resendCode()}>Resend code</button>
         <button type="button" className="quiet-button" onClick={restart}>Use a different account</button>
       </form>}
-      <div className="login-note"><span>ⓘ</span> Local simulation only. This is not a real banking service.</div>
       </section>
     </div>
-    <footer className="bank-foot">Local simulation only. This is not an RBI or bank service. No real money moves.</footer>
   </main>;
 }
 
@@ -713,47 +767,148 @@ function RoleGuide({ role }: { role: string }) {
   </section>;
 }
 
-function PlatformOverview({ platform, onNewOrganization }: { platform: PlatformSnapshot; onNewOrganization: () => void }) {
-  const peak = Math.max(1, ...platform.payments_this_week.map((day) => day.count));
-  const chartLabel = platform.payments_this_week.map((day) => `${day.label} ${day.count}`).join(", ");
-  return <div className="dashboard-grid">
+function InteractiveWeekPayments({
+  days, onRefresh,
+}: {
+  days: PlatformWeek[];
+  onRefresh: () => void;
+}) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [metric, setMetric] = useState<"count" | "amount">("count");
+  const [selected, setSelected] = useState(() => days.find((day) => day.date === todayIso)?.date ?? days[days.length - 1]?.date ?? "");
+  const [hover, setHover] = useState<string | null>(null);
+  const [livePulse, setLivePulse] = useState(0);
+  const refreshRef = useRef(onRefresh);
+  refreshRef.current = onRefresh;
+
+  useEffect(() => {
+    if (!days.some((day) => day.date === selected) && days.length) {
+      setSelected(days.find((day) => day.date === todayIso)?.date ?? days[days.length - 1].date);
+    }
+  }, [days, selected, todayIso]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setLivePulse((value) => value + 1);
+      refreshRef.current();
+    }, 12000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const active = days.find((day) => day.date === selected) ?? days[days.length - 1];
+  const weekSettled = days.reduce((sum, day) => sum + day.count, 0);
+  const weekAmount = days.reduce((sum, day) => sum + Number(day.amount ?? 0), 0);
+  const weekRejected = days.reduce((sum, day) => sum + (day.rejected ?? 0), 0);
+  const peak = Math.max(
+    1,
+    ...days.map((day) => (metric === "count" ? day.count + (day.rejected ?? 0) : Number(day.amount ?? 0))),
+  );
+
+  // function onKeyDay(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+  function onKeyDay(event: React.KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      const next = event.key === "ArrowRight"
+        ? days[(index + 1) % days.length]
+        : days[(index - 1 + days.length) % days.length];
+      setSelected(next.date);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setSelected(days[index].date);
+    }
+  }
+
+  const valueFor = (day: PlatformWeek) => metric === "count" ? day.count : Number(day.amount ?? 0);
+  const displayValue = (day: PlatformWeek) => metric === "count" ? String(day.count) : money(day.amount ?? 0);
+
+  return <section className="panel platform-week interactive-week">
+    <div className="panel-heading week-heading">
+      <div>
+        <h2>Payments this week</h2>
+        <p>Settled payments for the last seven days. Hover or select a day for details.</p>
+      </div>
+      <div className="week-toolbar">
+        <div className="week-toggle" role="group" aria-label="Chart metric">
+          <button type="button" className={metric === "count" ? "active" : ""} onClick={() => setMetric("count")}>Count</button>
+          <button type="button" className={metric === "amount" ? "active" : ""} onClick={() => setMetric("amount")}>Amount</button>
+        </div>
+        <button type="button" className="button secondary small" onClick={onRefresh}>Refresh</button>
+      </div>
+    </div>
+
+    <div className="week-summary" aria-live="polite">
+      <article><span>Week settled</span><strong>{weekSettled}</strong></article>
+      <article><span>Week volume</span><strong>{money(weekAmount)}</strong></article>
+      <article><span>Rejected</span><strong>{weekRejected}</strong></article>
+      <article className="week-live"><span>Live feed</span><strong>#{livePulse}</strong><small>auto-refresh</small></article>
+    </div>
+
+    <div
+      className="week-chart interactive"
+      role="listbox"
+      aria-label="Payments this week by day"
+      aria-activedescendant={active ? `week-day-${active.date}` : undefined}
+    >
+      {days.map((day, index) => {
+        const value = valueFor(day);
+        const height = value <= 0 ? 4 : Math.max(14, Math.round((value / peak) * 100));
+        const isSelected = day.date === selected;
+        const isHover = day.date === hover;
+        return <button
+          key={day.date}
+          id={`week-day-${day.date}`}
+          type="button"
+          role="option"
+          aria-selected={isSelected}
+          className={`week-col week-col-btn ${isSelected ? "selected" : ""} ${isHover ? "hover" : ""} ${day.date === todayIso ? "today" : ""} ${value <= 0 ? "is-empty" : ""}`}
+          onMouseEnter={() => setHover(day.date)}
+          onMouseLeave={() => setHover(null)}
+          onFocus={() => setHover(day.date)}
+          onBlur={() => setHover(null)}
+          onClick={() => setSelected(day.date)}
+          onKeyDown={(event) => onKeyDay(event, index)}
+        >
+          <span className="week-count">{displayValue(day)}</span>
+          <span className="week-track" aria-hidden="true">
+            <span className={`week-bar ${value <= 0 ? "empty" : ""}`} style={{ height: `${height}%`, transitionDelay: `${index * 40}ms` }} />
+            {(day.rejected ?? 0) > 0 && metric === "count" && (
+              <span className="week-bar rejected" style={{ height: `${Math.max(8, Math.round(((day.rejected ?? 0) / peak) * 100))}%` }} title={`${day.rejected} rejected`} />
+            )}
+          </span>
+          <span className="week-label">{day.label}</span>
+          <span className="week-tooltip">
+            <strong>{new Date(`${day.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}</strong>
+            <span>{day.count} settled · {money(day.amount ?? 0)}</span>
+            <span>{day.rejected ?? 0} rejected · {day.escrow ?? 0} escrow · {day.exceptions ?? 0} exceptions</span>
+          </span>
+        </button>;
+      })}
+    </div>
+  </section>;
+}
+
+function PlatformOverview({ platform, onRefresh }: {
+  platform: PlatformSnapshot;
+  onRefresh: () => void;
+}) {
+  return <div className="dashboard-grid platform-overview">
     <div className="welcome-row">
       <div><h2>Platform overview</h2><p className="muted">All organizations at a glance.</p></div>
-      <button className="button primary" type="button" onClick={onNewOrganization}>New organization</button>
     </div>
     <div className="metric-grid">
       <article className="metric-card"><span className="metric-label">Organizations</span><strong>{platform.organization_count}</strong><small>Local organizations on this platform</small></article>
       <article className="metric-card"><span className="metric-label">Payments this month</span><strong>{platform.payments_this_month}</strong><small>Settled payments and escrow releases</small></article>
-      <article className="metric-card"><span className="metric-label">Subscription revenue</span><strong>Not billed</strong><small>Subscription billing is not enabled</small></article>
-      <article className="metric-card"><span className="metric-label">System health</span><strong className={platform.services_up ? "text-good" : "text-bad"}>{platform.services_up ? "All services up" : "Check required"}</strong><small>Local API, ledger, and audit chain</small></article>
+      <article className="metric-card"><span className="metric-label">Subscription revenue</span><strong className="metric-value-text">Not billed</strong><small>Subscription billing is not enabled</small></article>
+      <article className="metric-card"><span className="metric-label">System health</span><strong className={`metric-value-text ${platform.services_up ? "text-good" : "text-bad"}`}>{platform.services_up ? "All services up" : "Check required"}</strong><small>Local API, ledger, and audit chain</small></article>
     </div>
     <div className="platform-split">
-      <section className="panel">
-        <div className="panel-heading"><div><h2>Organizations</h2><p>Name, plan label, people, and status.</p></div></div>
-        {platform.organizations.length === 0 ? <p className="empty">No organizations yet.</p> : <div className="table-scroll" role="region" aria-label="Organizations" tabIndex={0}><table className="compact-table"><thead><tr><th>Name</th><th>Plan</th><th>Users</th><th>Status</th></tr></thead><tbody>
-          {platform.organizations.map((org) => <tr key={org.id}><td>{org.name}</td><td>{org.plan}</td><td>{org.users}</td><td><span className={`status ${org.status}`}>{org.status}</span></td></tr>)}
+      <section className="panel platform-orgs">
+        <div className="panel-heading"><div><h2>Organizations</h2><p>Name, people, and status.</p></div></div>
+        {platform.organizations.length === 0 ? <p className="empty">No organizations yet.</p> : <div className="table-scroll" role="region" aria-label="Organizations" tabIndex={0}><table className="compact-table"><thead><tr><th>Name</th><th className="num">Users</th><th>Status</th></tr></thead><tbody>
+          {platform.organizations.map((org) => <tr key={org.id}><td>{org.name}</td><td className="num">{org.users}</td><td><span className={`status ${org.status}`}>{org.status}</span></td></tr>)}
         </tbody></table></div>}
       </section>
-      <div className="stack-layout">
-        <section className="panel">
-          <div className="panel-heading"><div><h2>System monitor</h2><p>This process and the local ledger only.</p></div></div>
-          <dl className="monitor-list">
-            <div><dt>Process uptime (min)</dt><dd>{platform.uptime_minutes}</dd></div>
-            <div><dt>Ledger check</dt><dd>{platform.ledger_balanced ? "Debits = credits" : "Out of balance"}</dd></div>
-            <div><dt>Audit chain</dt><dd className={platform.audit_chain_intact ? "text-good" : "text-bad"}>{platform.audit_chain_intact ? "Intact" : "Broken"}</dd></div>
-            <div><dt>Failed logins today</dt><dd>{platform.failed_logins_today}</dd></div>
-          </dl>
-        </section>
-        <section className="panel">
-          <div className="panel-heading"><div><h2>Payments this week</h2><p>Settled payments for the last seven days.</p></div></div>
-          <div className="week-chart" role="img" aria-label={`Payments this week: ${chartLabel}`}>
-            {platform.payments_this_week.map((day) => <div className="week-col" key={day.date}>
-              <div className={`week-bar ${day.count === 0 ? "empty" : ""}`} style={{ height: day.count === 0 ? "2px" : `${Math.max(8, (day.count / peak) * 100)}%` }} />
-              <span>{day.label}</span>
-            </div>)}
-          </div>
-        </section>
-      </div>
+      <InteractiveWeekPayments days={platform.payments_this_week} onRefresh={onRefresh} />
     </div>
   </div>;
 }
@@ -761,11 +916,14 @@ function PlatformOverview({ platform, onNewOrganization }: { platform: PlatformS
 function Overview({ dashboard, user, tokens, policies, merchants, working, onOpen, onVerify, onRefresh }: {
   dashboard: Dashboard; user: User; tokens: TokenItem[]; policies: PolicyItem[];
   merchants: Merchant[]; working: boolean;
-  onOpen: (page: string) => void; onVerify: () => void; onRefresh: () => void;
+  onOpen: (page: string) => void;
+  onVerify: () => void; onRefresh: () => void;
 }) {
   const [paymentError, setPaymentError] = useState("");
   const [paymentNotice, setPaymentNotice] = useState("");
   const [isPaying, setIsPaying] = useState(false);
+  useAutoDismiss(paymentNotice, setPaymentNotice);
+  useAutoDismiss(paymentError, setPaymentError);
   const ownedToken = tokens.find((item) => item.status === "active");
   const activePolicy = policies.find((policy) => policy.name === ownedToken?.policy);
   const allowedMerchantCodes = activePolicy?.config.merchant_ids ?? [];
@@ -793,11 +951,17 @@ function Overview({ dashboard, user, tokens, policies, merchants, working, onOpe
     try {
       const response = await api<{ approved: boolean; transaction: Transaction }>("/payments", localStorage.getItem("erupeer-token") ?? "", {
         method: "POST",
-        body: JSON.stringify({ token_uid: ownedToken.token_uid, merchant_code: values.get("merchant"), amount: values.get("amount"), description: values.get("description") }),
+        body: JSON.stringify({
+          token_uid: ownedToken.token_uid,
+          merchant_code: values.get("merchant"),
+          amount: values.get("amount"),
+          description: values.get("description"),
+          idempotency_key: crypto.randomUUID(),
+        }),
       });
       setPaymentNotice(response.approved
         ? `Payment of ${money(response.transaction.amount)} approved and settled (transaction #${response.transaction.id}).`
-        : `Payment rejected: ${response.transaction.reason} You can ask Finance for a one-time exception from the Transactions page.`);
+        : `Payment rejected: ${response.transaction?.reason ?? "policy rule"}. You can ask Finance for a one-time exception from the Transactions page.`);
       form.reset();
       onRefresh();
     } catch (reason) { setPaymentError((reason as Error).message); }
@@ -805,7 +969,7 @@ function Overview({ dashboard, user, tokens, policies, merchants, working, onOpe
   }
   if (user.role === "super_admin") {
     return dashboard.platform
-      ? <PlatformOverview platform={dashboard.platform} onNewOrganization={() => onOpen("Organization")} />
+      ? <PlatformOverview platform={dashboard.platform} onRefresh={onRefresh} />
       : <p className="empty">Loading your workspace…</p>;
   }
   const cards = [
@@ -853,10 +1017,12 @@ const kindLabel: Record<string, string> = {
 
 function TransactionTable({ rows, onException }: { rows: Transaction[]; onException?: (row: Transaction) => void }) {
   if (!rows.length) return <p className="empty">No transaction records match this view.</p>;
-  return <div className="table-scroll" role="region" aria-label="Transaction records; scroll horizontally to view all columns" tabIndex={0}><table><thead><tr><th>Transaction</th><th>Type</th><th>Amount</th><th>Account flow</th><th>Status</th><th>Time</th><th>Details</th></tr></thead>
+  return <div className="table-scroll" role="region" aria-label="Transaction records; scroll horizontally to view all columns" tabIndex={0}><table><thead><tr><th>Transaction</th><th>Type</th><th>Amount</th><th>Account flow</th><th>Status</th><th>Time</th>{onException && <th></th>}</tr></thead>
     <tbody>{rows.map((row) => <tr key={row.id}><td className="mono">#{row.id}</td><td>{kindLabel[row.kind] ?? row.kind.replace(/_/g, " ")}</td><td className="amount">{money(row.amount)}</td>
       <td><span className="account-flow" title={`${row.from_account} → ${row.to_account}`}>{shortAccount(row.from_account)} → {shortAccount(row.to_account)}</span></td><td><span className={`status ${row.status}`}>{row.status}</span></td>
-      <td>{row.created_at ? new Date(row.created_at).toLocaleString() : "—"}</td>      <td>{row.reason ?? <span className="mono muted" title={`Record hash ${row.record_hash}`}>{row.record_hash.slice(0, 10)}…</span>}{onException && row.kind === "payment_attempt" && row.status === "rejected" && <button className="exception-link" onClick={() => onException(row)}>Request review</button>}</td></tr>)}</tbody></table></div>;
+      <td>{row.created_at ? new Date(row.created_at).toLocaleString() : "—"}</td>
+      {onException && <td>{row.kind === "payment_attempt" && row.status === "rejected" && <button className="exception-link" onClick={() => onException(row)}>Request review</button>}</td>}
+    </tr>)}</tbody></table></div>;
 }
 
 type ActionFn = (path: string, body?: object, method?: string, options?: { confirm?: string; success?: string }) => Promise<boolean>;
@@ -1006,19 +1172,47 @@ function OrganizationPanel({ merchants, employees, policies, tokens, working, ac
   </div>;
 }
 
-function PlatformPanel({ section, organizations, working, action }: {
+function PlatformPanel({ section, organizations, working, action, token }: {
   section: "organization" | "subscriptions";
   organizations: Organization[]; working: boolean;
-  action: ActionFn;
+  action: ActionFn; token: string;
 }) {
+  const [admins, setAdmins] = useState<OrgAdminRow[]>([]);
+  const loadAdmins = useCallback(() => {
+    api<OrgAdminRow[]>("/organization-admins", token)
+      .then(setAdmins)
+      .catch(() => setAdmins([]));
+  }, [token]);
+  useEffect(() => { if (section === "organization") loadAdmins(); }, [section, loadAdmins]);
+
   async function createOrganization(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
-    if (await action("/organizations", { name: values.get("name") }, "POST", { success: `Organization "${values.get("name")}" created. Add its admin below.` })) form.reset();
+    if (await action("/organizations", {
+      name: values.get("name"),
+      cin_number: values.get("cin_number"),
+      gst_number: values.get("gst_number"),
+    }, "POST", { success: `Organization "${values.get("name")}" added. Add its admin below.` })) form.reset();
   }
   async function addAdmin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
     const orgId = String(values.get("organization"));
-    if (await action(`/organizations/${orgId}/admin`, { email: values.get("email"), full_name: values.get("name"), password: values.get("password") }, "POST", { success: `Admin ${values.get("email")} created. They can sign in with the temporary password.` })) form.reset();
+    if (await action(`/organizations/${orgId}/admin`, { email: values.get("email"), full_name: values.get("name"), password: values.get("password") }, "POST", { success: `Admin ${values.get("email")} created. They can sign in with the temporary password.` })) {
+      form.reset();
+      loadAdmins();
+    }
+  }
+  async function resetAdminPassword(admin: OrgAdminRow) {
+    const next = window.prompt(`Enter a new temporary password for ${admin.full_name} (at least 12 characters):`);
+    if (next === null) return;
+    const password = next.trim();
+    if (password.length < 12) {
+      window.alert("Password must be at least 12 characters.");
+      return;
+    }
+    if (await action(`/users/${admin.id}/password`, { password }, "POST", {
+      confirm: `Reset password for ${admin.full_name} (${admin.email})? Share the temporary password with them.`,
+      success: `Password reset for ${admin.email}. Share the temporary password with them.`,
+    })) loadAdmins();
   }
   async function saveSubscription(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const values = new FormData(event.currentTarget);
@@ -1029,21 +1223,27 @@ function PlatformPanel({ section, organizations, working, action }: {
       success: "Subscription updated.",
     });
   }
-  const organizationTable = <div className="table-scroll organization-table" role="region" aria-label="Organizations; scroll horizontally to view all columns" tabIndex={0}><table><thead><tr><th>Organization</th><th>Plan</th><th>Status</th></tr></thead><tbody>{organizations.map((org) => <tr key={org.id}><td>{org.name}</td><td>{org.plan}</td><td><span className={`status ${org.status}`}>{org.status}</span></td></tr>)}</tbody></table></div>;
+  const organizationTable = <div className="table-scroll organization-table" role="region" aria-label="Organizations; scroll horizontally to view all columns" tabIndex={0}><table><thead><tr><th>Organization</th><th>CIN number</th><th>GST number</th><th>Status</th></tr></thead><tbody>{organizations.map((org) => <tr key={org.id}><td>{org.name}</td><td className="mono">{org.cin_number || "—"}</td><td className="mono">{org.gst_number || "—"}</td><td><span className={`status ${org.status}`}>{org.status}</span></td></tr>)}</tbody></table></div>;
   if (section === "organization") {
     return <div className="stack-layout">
-      <section className="panel"><h2>Organization</h2><p className="muted">Create a local organization. Subscription billing is not enabled.</p>
-        <form className="payment-form" onSubmit={createOrganization}><label>Organization name<input name="name" required minLength={2} /></label><button className="button primary" disabled={working}>Create organization</button></form>
+      <section className="panel"><h2>Organization</h2><p className="muted">Add a local organization with CIN and GST numbers. Subscription billing is not enabled.</p>
+        <form className="payment-form" onSubmit={createOrganization}>
+          <label>Organization name<input name="name" required minLength={2} /></label>
+          <label>CIN number<input name="cin_number" required minLength={5} maxLength={32} placeholder="e.g. L12345MH2020PLC123456" autoComplete="off" /></label>
+          <label>GST number<input name="gst_number" required minLength={5} maxLength={20} placeholder="e.g. 22AAAAA0000A1Z5" autoComplete="off" /></label>
+          <button className="button primary" disabled={working}>Add organization</button>
+        </form>
         {organizations.length === 0 ? <p className="empty">No organizations yet.</p> : organizationTable}
       </section>
-      <section className="panel"><h2>Organization admin</h2><p className="muted">Create the person who will manage one organization. They sign in with the temporary password, then choose a 6-digit sign-in code.</p>
-        {organizations.length === 0 ? <p className="empty">Create an organization first.</p> : <form className="payment-form" onSubmit={addAdmin}><label>Organization<select name="organization" required>{organizations.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}</select></label><label>Admin name<input name="name" required /></label><label>Admin email<input name="email" type="email" required /></label><label>Temporary password<input name="password" type="password" required minLength={12} autoComplete="new-password" /></label><button className="button primary" disabled={working}>Create admin</button></form>}
+      <section className="panel"><h2>Organization admin</h2><p className="muted">Create the person who will manage one organization. They sign in with the temporary password, then confirm a one-time code sent to their email. Use Reset password after the temporary password to issue a new one.</p>
+        {organizations.length === 0 ? <p className="empty">Add an organization first.</p> : <form className="payment-form" onSubmit={addAdmin}><label>Organization<select name="organization" required>{organizations.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}</select></label><label>Admin name<input name="name" required /></label><label>Admin email<input name="email" type="email" required /></label><label>Temporary password<input name="password" type="password" required minLength={12} autoComplete="new-password" /></label><button className="button primary" disabled={working}>Create admin</button></form>}
+        {admins.length > 0 && <div className="table-scroll" role="region" aria-label="Organization admins" tabIndex={0}><table><thead><tr><th>Name</th><th>Organization</th><th>Email</th><th>Temporary password</th><th>Reset password</th></tr></thead><tbody>{admins.map((admin) => <tr key={admin.id}><td>{admin.full_name}</td><td>{admin.organization_name || "—"}</td><td>{admin.email}</td><td className="mono">{admin.password ?? "Changed by user"}</td><td><button type="button" className="button secondary small" disabled={working} onClick={() => void resetAdminPassword(admin)}>Reset password</button></td></tr>)}</tbody></table></div>}
       </section>
     </div>;
   }
   if (section === "subscriptions") {
     return <section className="panel"><h2>Subscriptions</h2><p className="muted">Change the plan label or suspend an organization. Suspending locks every user in that organization out until it is active again.</p>
-      {organizations.length === 0 ? <p className="empty">Create an organization first.</p> : <>
+      {organizations.length === 0 ? <p className="empty">Add an organization first.</p> : <>
         {organizationTable}
         <form className="payment-form subscription-form" onSubmit={saveSubscription}><label>Organization<select name="organization" required>{organizations.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}</select></label><label>Plan label<input name="plan" defaultValue="PoC" required /></label><label>Status<select name="status"><option value="active">Active</option><option value="suspended">Suspended</option></select></label><button className="button primary" disabled={working}>Update subscription</button></form>
       </>}
@@ -1061,9 +1261,6 @@ function PasswordPanel({ working, action, onClose }: { working: boolean; action:
     const next = String(values.get("next") ?? "");
     const current = String(values.get("current") ?? "");
     const confirmation = String(values.get("confirm") ?? "");
-    // #region agent log
-    fetch("http://127.0.0.1:7684/ingest/a6430dc9-e36b-4f2f-839c-c8fd8b718fa4", { method: "POST", headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "f66c1b" }, body: JSON.stringify({ sessionId: "f66c1b", hypothesisId: "A", location: "App.tsx:PasswordPanel", message: "password submit", data: { currentLen: current.length, nextLen: next.length, confirmLen: confirmation.length, match: next === confirmation }, timestamp: Date.now() }) }).catch(() => {});
-    // #endregion
     if (next !== confirmation) {
       window.alert("The new password and the confirmation do not match.");
       return;
@@ -1087,6 +1284,7 @@ function AuditPanel({ rows, platform = false }: { rows: AuditItem[]; platform?: 
 function ExportLinks() {
   const token = localStorage.getItem("erupeer-token");
   const [error, setError] = useState("");
+  useAutoDismiss(error, setError);
   async function download(path: string, name: string) {
     setError("");
     try {
