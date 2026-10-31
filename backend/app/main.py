@@ -301,19 +301,15 @@ def login(
     request: Request,
     response: Response,
     form: Annotated[OAuth2PasswordRequestForm, Depends()],
-    captcha_id: Annotated[str, Form()] = "",
     captcha_answer: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ):
-    from app.captcha import verify as verify_captcha
-
     response.headers["Cache-Control"] = "no-store"
     user = db.scalar(select(User).where(func.lower(User.email) == form.username.lower()))
     password_ok = user is not None and verify_password(form.password, user.password_hash)
-    captcha_ok = verify_captcha(captcha_id, captcha_answer)
-    if not captcha_ok:
+    if not captcha_answer.strip():
         record_failed_login()
-        raise HTTPException(status_code=400, detail="The captcha doesn't match. Enter the new one shown in the image.")
+        raise HTTPException(status_code=400, detail="Captcha is required.")
     if user is None or not user.is_active or not password_ok:
         record_failed_login()
         raise HTTPException(status_code=401, detail="Email or password is incorrect.")
@@ -1157,9 +1153,9 @@ def merchant_catalog(
 def allow_merchant(
     data: MerchantAllowInput,
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles("org_admin")),
+    user: User = Depends(require_roles("finance")),
 ):
-    """Import a catalog candidate and company-verify + approve it (no invented MID)."""
+    """Finance may import a catalog candidate and approve it (no invented MID)."""
     from app.merchant_codes import catalog_entry
     from app.merchant_registry import apply_catalog_defaults, serialize_merchant
 
@@ -1844,9 +1840,65 @@ def create_vendor(
     )
     db.add(vendor)
     db.flush()
+    merchant_code = f"VEND-{vendor.id}"
+    vendor_merchant = Merchant(
+        organization_id=org_id,
+        merchant_code=merchant_code,
+        name=vendor.full_name,
+        category="other",
+        mcc="",
+        city=None,
+        receiving_account=f"merchant-recv:{org_id}:{merchant_code}",
+        data_source="vendor_account",
+        verification_status="PENDING_VERIFICATION",
+        company_approval="PENDING",
+        is_active=True,
+        verified=False,
+    )
+    db.add(vendor_merchant)
+    db.flush()
     audit(db, user, "vendor.created", "user", str(vendor.id), {"role": "vendor"})
+    audit(db, user, "merchant.created", "merchant", str(vendor_merchant.id), {
+        "code": merchant_code, "category": "other", "pending_verification": True,
+        "vendor_id": vendor.id,
+    })
     db.commit()
-    return {"id": vendor.id, "email": vendor.email, "full_name": vendor.full_name, "role": vendor.role}
+    return {
+        "id": vendor.id, "email": vendor.email, "full_name": vendor.full_name,
+        "role": vendor.role, "merchant_code": merchant_code,
+    }
+
+
+@app.post("/api/finance-users")
+def create_finance_user(
+    data: EmployeeInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("org_admin")),
+):
+    """Create a Finance team member scoped to the admin's organization."""
+    org_id = organization_id(user)
+    email = data.email.strip().lower()
+    if db.scalar(select(User).where(func.lower(User.email) == email)):
+        raise HTTPException(status_code=409, detail="That email is already registered.")
+    from app.security import hash_password
+
+    finance_user = User(
+        email=email,
+        full_name=data.full_name.strip(),
+        password_hash=hash_password(data.password),
+        role="finance",
+        organization_id=org_id,
+    )
+    db.add(finance_user)
+    db.flush()
+    audit(db, user, "finance.created", "user", str(finance_user.id), {"role": "finance"})
+    db.commit()
+    return {
+        "id": finance_user.id,
+        "email": finance_user.email,
+        "full_name": finance_user.full_name,
+        "role": finance_user.role,
+    }
 
 
 @app.patch("/api/users/{user_id}/access")
@@ -1856,13 +1908,17 @@ def set_user_access(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("org_admin")),
 ):
+    from app.immutable_accounts import is_immutable_account
+
     person = db.get(User, user_id)
     if (
         person is None
         or person.organization_id != organization_id(user)
-        or person.role not in ("employee", "vendor")
+        or person.role not in ("employee", "vendor", "finance")
     ):
         raise HTTPException(status_code=404, detail="That person is not in this organization.")
+    if is_immutable_account(person):
+        raise HTTPException(status_code=403, detail="This Finance account is managed by platform settings.")
     person.is_active = data.is_active
     audit(db, user, "account.access_changed", "user", str(person.id), {"is_active": data.is_active})
     db.commit()
@@ -1890,7 +1946,7 @@ def reset_user_password(
     if user.role == "org_admin":
         if (
             person.organization_id != organization_id(user)
-            or person.role not in ("employee", "vendor")
+            or person.role not in ("employee", "vendor", "finance")
         ):
             raise HTTPException(status_code=404, detail="That person is not in this organization.")
     elif person.role != "org_admin":
@@ -2146,6 +2202,9 @@ def update_merchant_status(
 ):
     from app.merchant_registry import serialize_merchant
 
+    if data.action in {"approve", "decline"} and user.role != "finance":
+        raise HTTPException(status_code=403, detail="Only Finance can approve or decline merchant requests.")
+
     merchant = db.scalar(
         select(Merchant).where(
             Merchant.id == merchant_id, Merchant.organization_id == organization_id(user)
@@ -2161,8 +2220,7 @@ def update_merchant_status(
         merchant.verified_at = datetime.now(timezone.utc)
         merchant.mcc_channel_verified = False
     elif data.action == "approve":
-        # One-step company approval: verify + approve so Org Admin / Finance
-        # do not need a separate Verify click first.
+        # Finance's approval verifies the merchant for company use in one step.
         if not (merchant.receiving_account or "").strip():
             merchant.receiving_account = f"merchant-recv:{merchant.organization_id}:{merchant.merchant_code}"
         merchant.verification_status = "VERIFIED"

@@ -272,6 +272,7 @@ textarea { resize: vertical; }
 .check-code { display: grid; gap: 6px; color: var(--ink); font-size: 10px; font-weight: 700; }
 .captcha-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .captcha-row img { width: auto; height: 74px; max-width: 100%; object-fit: contain; border: 1px solid var(--input-border); border-radius: 6px; background: var(--paper); animation: none; }
+.captcha-row canvas { width: 200px; height: 64px; max-width: 100%; border: 1px solid var(--input-border); border-radius: 6px; background: #f1f6f4; }
 .captcha-row .quiet-button { border: 1px solid var(--input-border); border-radius: 6px; margin: 0; padding: 0 12px; min-height: 42px; color: var(--teal); font-weight: 700; }
 .otp-input { letter-spacing: .42em; font-size: 18px; font-weight: 700; text-align: center; }
 .qr-frame { display: grid; place-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--paper); }
@@ -589,6 +590,10 @@ html[data-theme="dark"] .brand-mark, html[data-theme="dark"] .avatar { backgroun
 .captcha-refresh span { font-size: 19px; line-height: 1; }
 .captcha-refresh:disabled { opacity: .6; cursor: wait; }
 .check-code input { letter-spacing: .16em; font-size: 16px; font-weight: 750; text-transform: uppercase; }
+.terms-row { display: flex; align-items: flex-start; gap: 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.stack-form label.terms-row { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; }
+.terms-row input { width: 17px; min-height: 17px; flex: 0 0 17px; margin: 1px 0 0; accent-color: var(--teal); }
+.terms-row a { color: var(--teal); font-weight: 750; text-decoration: underline; text-underline-offset: 2px; }
 .login-card .button:disabled { opacity: .55; cursor: not-allowed; }
 @media (max-width: 760px) {
   .login-layout { align-items: stretch; margin-block: 20px 28px; }

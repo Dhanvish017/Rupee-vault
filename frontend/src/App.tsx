@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { RoleShell } from "./roles";
 import { ThemeToggle } from "./theme";
 import { useAutoDismiss } from "./useAutoDismiss";
+import Captcha from "./Captcha";
 
 const API = import.meta.env.VITE_API_URL ?? "/api";
 const API_UNREACHABLE = `Cannot reach the API at ${API.replace(/\/api$/, "")}. Start the backend (uvicorn app.main:app --reload) and try again.`;
@@ -556,31 +557,12 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
   const [error, setError] = useState("");
   useAutoDismiss(error, setError);
   const [working, setWorking] = useState(false);
-  const [captcha, setCaptcha] = useState<{ id: string; png: string } | null>(null);
-  const [captchaLoading, setCaptchaLoading] = useState(false);
-  const [captchaAnswer, setCaptchaAnswer] = useState("");
+  const [captcha, setCaptcha] = useState({ code: "", answer: "" });
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [step, setStep] = useState<"credentials" | "code">("credentials");
   const [mfaToken, setMfaToken] = useState("");
   const [otp, setOtp] = useState("");
   const [emailHint, setEmailHint] = useState("");
-
-  const loadCaptcha = useCallback(async () => {
-    setCaptchaLoading(true);
-    setCaptcha(null);
-    setCaptchaAnswer("");
-    try {
-      const response = await fetch(`${API}/auth/captcha`, { cache: "no-store" });
-      if (!response.ok) throw new Error("The check code could not be loaded. Try again in a moment.");
-      const data = await response.json() as { captcha_id: string; image_png: string };
-      setCaptcha({ id: data.captcha_id, png: data.image_png });
-    } finally {
-      setCaptchaLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadCaptcha().catch((reason: Error) => setError(reason.message));
-  }, [loadCaptcha]);
 
   async function readError(response: Response, fallback: string) {
     if (response.status === 429) return "Too many attempts. Wait a minute and try again.";
@@ -591,10 +573,21 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
   async function submitCredentials(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
+    if (!acceptedTerms) {
+      setError("Please accept the Terms and Conditions to continue.");
+      return;
+    }
+    if (!captcha.answer) {
+      setError("Type the captcha characters.");
+      return;
+    }
+    if (captcha.answer !== captcha.code) {
+      setError("Captcha does not match. Refresh the code and try again.");
+      return;
+    }
     setWorking(true);
     const form = new FormData(event.currentTarget);
     try {
-      if (!captcha || captchaLoading) throw new Error("Wait for the check code image, then try again.");
       let response: Response;
       try {
         response = await fetch(`${API}/auth/login`, {
@@ -603,15 +596,13 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
           body: new URLSearchParams({
             username: String(form.get("email")),
             password: String(form.get("password")),
-            captcha_id: captcha.id,
-            captcha_answer: captchaAnswer,
+            captcha_answer: captcha.answer,
           }),
         });
       } catch {
         throw new Error(API_UNREACHABLE);
       }
       if (!response.ok) {
-        await loadCaptcha().catch(() => {});
         throw new Error(await readError(response, "Email or password is incorrect."));
       }
       const result = await response.json() as LoginChallenge;
@@ -692,7 +683,6 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
     setOtp("");
     setEmailHint("");
     setError("");
-    loadCaptcha().catch((reason: Error) => setError(reason.message));
   }
 
   return <main className="login-page">
@@ -730,17 +720,12 @@ function Login({ onSuccess }: { onSuccess: (accessToken: string) => void }) {
             <button type="button" className="quiet-button" onClick={() => setShowPassword((value) => !value)} aria-pressed={showPassword}>{showPassword ? "Hide" : "Show"}</button>
           </div>
         </label>
-        <div className="check-code">
-          <span id="captcha-label">Security check</span>
-          <div className="captcha-row">
-            {captcha ? <img alt="Five-character security code" src={`data:image/png;base64,${captcha.png}`} /> : <span className="captcha-placeholder" aria-live="polite">{captchaLoading ? "Loading code…" : "Code unavailable"}</span>}
-            <button type="button" className="quiet-button captcha-refresh" disabled={captchaLoading || working} onClick={() => loadCaptcha().catch((reason: Error) => setError(reason.message))} aria-label="Get a new security code">
-              <span aria-hidden="true">↻</span>{captchaLoading ? "Loading" : "New code"}
-            </button>
-          </div>
-          <input aria-labelledby="captcha-label" value={captchaAnswer} onChange={(event) => setCaptchaAnswer(event.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 5))} autoComplete="off" maxLength={5} required spellCheck={false} placeholder="Enter the 5 characters" />
-        </div>
-        <button className="button primary" type="submit" disabled={working || captchaLoading || !captcha || captchaAnswer.length !== 5}>{working ? "Checking…" : "Continue securely"}</button>
+        <Captcha onChange={(code, answer) => setCaptcha({ code, answer })} />
+        <label className="terms-row">
+          <input type="checkbox" checked={acceptedTerms} onChange={(event) => { setAcceptedTerms(event.target.checked); setError(""); }} />
+          <span>I agree to the <a href="#terms" onClick={(event) => event.preventDefault()}>Terms and Conditions</a>.</span>
+        </label>
+        <button className="button primary" type="submit" disabled={working || captcha.answer.length !== 5}>{working ? "Checking…" : "Continue securely"}</button>
       </form> : <form onSubmit={submitCode} className="stack-form">
         <p className="category-note">We sent a 6-digit code to {emailHint || "your email address"}. It expires in five minutes.</p>
         <label>Email verification code

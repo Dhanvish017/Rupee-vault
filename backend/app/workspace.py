@@ -39,6 +39,8 @@ def _money(value: Decimal | str | None) -> str:
 
 
 def _people(db: Session, org_id: int) -> list[dict]:
+    from app.immutable_accounts import is_immutable_account
+
     rows = db.scalars(
         select(User).where(
             User.organization_id == org_id,
@@ -53,6 +55,7 @@ def _people(db: Session, org_id: int) -> list[dict]:
             "role": person.role,
             "status": "Active" if person.is_active else "Disabled",
             "created_at": _iso(person.created_at),
+            "credentials_immutable": is_immutable_account(person),
         }
         for person in rows
     ]
@@ -254,6 +257,7 @@ def workspace_for(db: Session, user: User) -> dict:
     org = db.get(Organization, user.organization_id) if user.organization_id is not None else None
     org_id = user.organization_id
     base = {
+        "id": user.id,
         "role": user.role,
         "name": user.full_name,
         "email": user.email,
@@ -275,15 +279,73 @@ def workspace_for(db: Session, user: User) -> dict:
             "insurance": workspace_insurance(db, org_id, user),
         }
     if user.role == "vendor":
-        token_rows = db.scalars(select(Token).where(Token.owner_id == user.id, Token.organization_id == org_id)).all()
         tokens = _tokens(db, org_id, user.id)
-        received = [tx for tx in _transactions(db, org_id, user.id, [token.id for token in token_rows]) if tx["status"] == "settled" and tx["kind"] in {"escrow_release", "payment"}]
+        from app.merchant_codes import qr_payload
+        from app.merchant_registry import serialize_merchant
+
+        vendor_merchant = db.scalar(select(Merchant).where(
+            Merchant.organization_id == org_id,
+            Merchant.merchant_code == f"VEND-{user.id}",
+        ))
+        recipient_accounts = [f"vendor:{user.id}"]
+        if vendor_merchant is not None:
+            recipient_accounts.append(f"merchant:{vendor_merchant.merchant_code}")
+        payment_transactions = db.scalars(
+            select(LedgerTransaction)
+            .where(
+                LedgerTransaction.organization_id == org_id,
+                LedgerTransaction.to_account.in_(recipient_accounts),
+                LedgerTransaction.kind.in_(("escrow_release", "payment")),
+                LedgerTransaction.status == "settled",
+            )
+            .order_by(LedgerTransaction.id.desc())
+        ).all()
+        actor_ids = {tx.actor_id for tx in payment_transactions if tx.actor_id is not None}
+        actors = {}
+        if actor_ids:
+            actors = {
+                person.id: person
+                for person in db.scalars(select(User).where(User.id.in_(actor_ids))).all()
+            }
+        vendor_payments = [
+            {
+                "id": tx.id,
+                "kind": tx.kind,
+                "amount": _money(tx.amount),
+                "from_account": tx.from_account,
+                "to_account": tx.to_account,
+                "status": tx.status,
+                "reason": tx.reason,
+                "created_at": _iso(tx.created_at),
+                "payer_name": actors[tx.actor_id].full_name if tx.actor_id in actors else (org.name if org else "Company"),
+                "payer_id": actors[tx.actor_id].email if tx.actor_id in actors else "Company escrow",
+                "description": tx.reason or ("Merchant payment" if tx.kind == "payment" else "Vendor escrow release"),
+            }
+            for tx in payment_transactions
+        ]
+        refund_transactions = db.scalars(
+            select(LedgerTransaction).where(
+                LedgerTransaction.organization_id == org_id,
+                LedgerTransaction.from_account.in_(recipient_accounts),
+                LedgerTransaction.kind == "refund",
+                LedgerTransaction.status == "settled",
+            )
+        ).all()
+        account_balance = sum((tx.amount for tx in payment_transactions), Decimal("0")) - sum(
+            (tx.amount for tx in refund_transactions), Decimal("0")
+        )
+        serialized_vendor_merchant = serialize_merchant(vendor_merchant) if vendor_merchant else None
+        if serialized_vendor_merchant and vendor_merchant:
+            serialized_vendor_merchant["receiving_account"] = vendor_merchant.receiving_account
         return {
             **base,
             "allocations": tokens,
             "invoices": _invoices(db, org_id, user.id),
-            "payments": received,
+            "payments": vendor_payments,
             "balance": _money(sum((Decimal(token["remaining"]) for token in tokens if token["status"] == "active"), Decimal("0"))),
+            "account_balance": _money(account_balance),
+            "vendor_merchant": serialized_vendor_merchant,
+            "vendor_qr_payload": qr_payload(vendor_merchant.merchant_code) if vendor_merchant else None,
         }
     people = _people(db, org_id)
     merchants = _merchants(db, org_id)

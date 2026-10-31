@@ -7,11 +7,12 @@ import { useAutoDismiss } from "./useAutoDismiss";
 const API = import.meta.env.VITE_API_URL ?? "/api";
 
 type SessionUser = { full_name: string; email: string; role: string; organization_name?: string | null };
-type Person = { id: number; name: string; email: string; role: string; status: string; created_at: string | null };
+type Person = { id: number; name: string; email: string; role: string; status: string; created_at: string | null; credentials_immutable?: boolean };
 type MerchantRow = {
   id: number; code: string; name: string; mcc?: string | null; category?: string; category_label?: string;
   location?: string; city?: string | null; address?: string | null;
   lat?: number | null; lng?: number | null; status: string;
+  pin_code?: string | null; upi_vpa?: string | null; receiving_account?: string | null; verified_at?: string | null;
   provider_merchant_id?: string | null; verification_status?: string; company_approval?: string;
   is_active?: boolean; payable?: boolean; mcc_channel_verified?: boolean; mcc_note?: string;
   payment_provider?: string | null; data_source?: string | null; simulated?: boolean;
@@ -26,19 +27,21 @@ type Allocation = {
   merchant_ids: string[]; allowed_mcc: string[]; max_transaction: string;
   initial_amount: string; remaining: string; status: string; valid_until: string | null;
 };
-type Tx = { id: number; kind: string; amount: string; from_account: string; to_account: string; status: string; reason: string | null; created_at: string | null };
+type Tx = { id: number; kind: string; amount: string; from_account: string; to_account: string; status: string; reason: string | null; created_at: string | null; payer_name?: string; payer_id?: string; description?: string };
 type AuditRow = { id: number; action: string; actor: string; object_type: string; object_id: string; created_at: string | null };
 type MerchantHistoryRow = { id: number; merchant_name: string; merchant_code: string; decision: "Approved" | "Declined"; actor: string; created_at: string | null };
 type InvoiceRow = { id: number; number: string; amount: string; milestone: string; evidence: string; status: string; milestone_approved: boolean };
 type ExceptionRow = { id: number; status: string; justification: string; amount: string; reason: string | null; to_account: string };
 type Workspace = {
-  role: string; name: string; email: string; organization: string | null;
+  id: number; role: string; name: string; email: string; organization: string | null;
   users?: Person[]; merchants?: MerchantRow[]; policies?: PolicyRow[]; transactions?: Tx[];
   audit?: AuditRow[]; ledger_valid?: boolean; ledger_checked?: number;
   merchant_history?: MerchantHistoryRow[];
   wallet?: { balance: string; spendable: string; allocations: Allocation[] }; payments?: Tx[];
   treasury_balance?: string; allocations?: Allocation[]; exceptions?: ExceptionRow[]; invoices?: InvoiceRow[];
   balance?: string;
+  account_balance?: string;
+  vendor_merchant?: MerchantRow | null; vendor_qr_payload?: string | null;
 };
 
 const money = (value: string | number) =>
@@ -133,7 +136,7 @@ export function RoleShell({ user, token, onLogout }: { user: SessionUser; token:
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [page, setPage] = useState(
-    user.role === "org_admin" ? "dashboard" : user.role === "employee" ? "wallet" : user.role === "vendor" ? "escrow" : "home",
+    user.role === "org_admin" || user.role === "vendor" ? "dashboard" : user.role === "employee" ? "wallet" : "home",
   );
   const [busy, setBusy] = useState(false);
 
@@ -143,7 +146,12 @@ export function RoleShell({ user, token, onLogout }: { user: SessionUser; token:
   const load = useCallback(() => {
     call<Workspace>("/workspace", token).then((next) => { setData(next); setError(""); }).catch((reason: Error) => setError(reason.message));
   }, [token]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    if (user.role !== "vendor") return;
+    const timer = window.setInterval(load, 10000);
+    return () => window.clearInterval(timer);
+  }, [load, user.role]);
 
   async function run(path: string, body?: object, method = "POST") {
     setBusy(true); setError(""); setNotice("");
@@ -162,6 +170,8 @@ export function RoleShell({ user, token, onLogout }: { user: SessionUser; token:
     ? [
       { id: "dashboard", label: "Dashboard" },
       { id: "employees", label: "Employees" },
+      { id: "vendors", label: "Vendors" },
+      { id: "finance-team", label: "Finance Team" },
       { id: "rules", label: "Rule Engine" },
       { id: "merchants", label: "Merchants" },
       { id: "ledger", label: "Ledger Explorer" },
@@ -178,7 +188,7 @@ export function RoleShell({ user, token, onLogout }: { user: SessionUser; token:
         ]
         : user.role === "vendor"
           ? [
-            { id: "escrow", label: "Escrow" },
+            { id: "dashboard", label: "Dashboard" },
             { id: "invoices", label: "Invoices" },
             { id: "history", label: "Payments" },
           ]
@@ -203,9 +213,13 @@ function AdminPages({ page, data, busy, run, token, onDone, onError }: {
 }) {
   const users = data.users ?? [];
   const employees = users.filter((person) => person.role === "employee");
+  const vendors = users.filter((person) => person.role === "vendor");
+  const financeMembers = users.filter((person) => person.role === "finance");
   const merchants = data.merchants ?? [];
   const verified = merchants.filter((merchant) => merchant.status === "Verified").length;
   if (page === "employees") return <EmployeeAdmin employees={employees} busy={busy} run={run} />;
+  if (page === "vendors") return <VendorAdmin vendors={vendors} busy={busy} run={run} />;
+  if (page === "finance-team") return <FinanceAdmin financeMembers={financeMembers} busy={busy} run={run} />;
   if (page === "rules") return <RuleEngine people={users.filter((person) => person.role === "employee" || person.role === "vendor")} merchants={merchants} busy={busy} run={run} />;
   if (page === "merchants") return <MerchantAdmin merchants={merchants} busy={busy} run={run} />;
   if (page === "ledger") return <LedgerAdmin data={data} />;
@@ -298,6 +312,152 @@ function EmployeeAdmin({ employees, busy, run }: { employees: Person[]; busy: bo
               <td className="role-row-actions">
                 <button type="button" className="role-ghost" disabled={busy} onClick={() => void resetPersonPassword(person, run)}>Reset password</button>
                 <button type="button" className="role-ghost" disabled={busy} onClick={() => run(`/users/${person.id}/access`, { is_active: person.status !== "Active" }, "PATCH")}>{person.status === "Active" ? "Disable" : "Enable"}</button>
+              </td>
+            </tr>)}
+          </tbody></table>
+        </div>
+      )}
+    </section>
+  </>;
+}
+
+function VendorAdmin({ vendors, busy, run }: { vendors: Person[]; busy: boolean; run: (path: string, body?: object, method?: string) => Promise<boolean> }) {
+  const [adding, setAdding] = useState(false);
+  const [createdCredentials, setCreatedCredentials] = useState<{ email: string; password: string } | null>(null);
+
+  async function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const email = String(values.get("email")).trim();
+    const password = String(values.get("password"));
+    const success = await run("/vendors", {
+      full_name: values.get("name"),
+      email,
+      password,
+    });
+    if (success) {
+      setCreatedCredentials({ email, password });
+      form.reset();
+      setAdding(false);
+    }
+  }
+
+  return <>
+    <div className="role-head">
+      <h1>Vendors</h1>
+      <button type="button" className={adding ? "role-ghost" : "role-primary"} disabled={busy} onClick={() => { setAdding((open) => !open); setCreatedCredentials(null); }}>
+        {adding ? "Close" : "Add vendor"}
+      </button>
+    </div>
+    <p className="role-muted">Only organization admins can create vendor accounts. Vendors sign in with the email and temporary password set here.</p>
+    {createdCredentials && <section className="role-card" role="status">
+      <div className="role-head"><h2>Share these sign-in details</h2><button type="button" className="role-ghost" onClick={() => setCreatedCredentials(null)}>Hide</button></div>
+      <dl className="role-details">
+        <div><dt>Login ID</dt><dd>{createdCredentials.email}</dd></div>
+        <div><dt>Temporary password</dt><dd>{createdCredentials.password}</dd></div>
+      </dl>
+      <p className="role-muted">Share these credentials securely. An organization admin can reset the vendor password later.</p>
+    </section>}
+    {adding && <section className="role-card role-card-add">
+      <h2>Add vendor account</h2>
+      <form className="role-form role-form-wide" onSubmit={add}>
+        <label>Vendor name<input name="name" required minLength={2} /></label>
+        <label>Login ID (email)<input name="email" type="email" required /></label>
+        <label>Temporary password<input name="password" type="password" required minLength={12} autoComplete="new-password" /></label>
+        <div className="role-actions">
+          <button className="role-primary" disabled={busy}>Create vendor</button>
+          <button type="button" className="role-ghost" disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
+        </div>
+      </form>
+    </section>}
+    <section className="role-card role-card-full">
+      <h2>Vendor accounts ({vendors.length})</h2>
+      {vendors.length === 0 ? <p className="role-muted">No vendors yet. Add a vendor account to provide their sign-in details.</p> : (
+        <div className="role-table-wrap">
+          <table><thead><tr><th>Vendor ID</th><th>Name</th><th>Login ID</th><th>Status</th><th></th></tr></thead><tbody>
+            {vendors.map((vendor) => <tr key={vendor.id}>
+              <td>{vendor.id}</td>
+              <td>{vendor.name}</td>
+              <td>{vendor.email}</td>
+              <td><span className={`role-badge ${vendor.status === "Active" ? "ok" : "off"}`}>{vendor.status}</span></td>
+              <td className="role-row-actions">
+                <button type="button" className="role-ghost" disabled={busy} onClick={() => void resetPersonPassword(vendor, run)}>Reset password</button>
+                <button type="button" className="role-ghost" disabled={busy} onClick={() => run(`/users/${vendor.id}/access`, { is_active: vendor.status !== "Active" }, "PATCH")}>{vendor.status === "Active" ? "Disable" : "Enable"}</button>
+              </td>
+            </tr>)}
+          </tbody></table>
+        </div>
+      )}
+    </section>
+  </>;
+}
+
+function FinanceAdmin({ financeMembers, busy, run }: { financeMembers: Person[]; busy: boolean; run: (path: string, body?: object, method?: string) => Promise<boolean> }) {
+  const [adding, setAdding] = useState(false);
+  const [createdCredentials, setCreatedCredentials] = useState<{ email: string; password: string } | null>(null);
+
+  async function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const email = String(values.get("email")).trim();
+    const password = String(values.get("password"));
+    if (await run("/finance-users", {
+      full_name: values.get("name"),
+      email,
+      password,
+    })) {
+      setCreatedCredentials({ email, password });
+      form.reset();
+      setAdding(false);
+    }
+  }
+
+  return <>
+    <div className="role-head">
+      <h1>Finance Team</h1>
+      <button type="button" className={adding ? "role-ghost" : "role-primary"} disabled={busy} onClick={() => { setAdding((open) => !open); setCreatedCredentials(null); }}>
+        {adding ? "Close" : "Add Finance member"}
+      </button>
+    </div>
+    <p className="role-muted">Organization admins can add Finance members for this organization. Each new member gets the existing Finance dashboard and organization-scoped access. The platform-managed Finance account remains controlled by platform settings.</p>
+    {createdCredentials && <section className="role-card" role="status">
+      <div className="role-head"><h2>Share these sign-in details</h2><button type="button" className="role-ghost" onClick={() => setCreatedCredentials(null)}>Hide</button></div>
+      <dl className="role-details">
+        <div><dt>Login ID</dt><dd>{createdCredentials.email}</dd></div>
+        <div><dt>Temporary password</dt><dd>{createdCredentials.password}</dd></div>
+      </dl>
+      <p className="role-muted">Share these credentials securely. An organization admin can reset the password later.</p>
+    </section>}
+    {adding && <section className="role-card role-card-add">
+      <h2>Add Finance member</h2>
+      <form className="role-form role-form-wide" onSubmit={add}>
+        <label>Full name<input name="name" required minLength={2} /></label>
+        <label>Login ID (email)<input name="email" type="email" required /></label>
+        <label>Temporary password<input name="password" type="password" required minLength={12} autoComplete="new-password" /></label>
+        <div className="role-actions">
+          <button className="role-primary" disabled={busy}>Create Finance account</button>
+          <button type="button" className="role-ghost" disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
+        </div>
+      </form>
+    </section>}
+    <section className="role-card role-card-full">
+      <h2>Finance accounts ({financeMembers.length})</h2>
+      {financeMembers.length === 0 ? <p className="role-muted">No Finance members yet. Add a member to grant access to the Finance dashboard.</p> : (
+        <div className="role-table-wrap">
+          <table><thead><tr><th>Name</th><th>Login ID</th><th>Status</th><th>Access</th></tr></thead><tbody>
+            {financeMembers.map((member) => <tr key={member.id}>
+              <td>{member.name}</td>
+              <td>{member.email}</td>
+              <td><span className={`role-badge ${member.status === "Active" ? "ok" : "off"}`}>{member.status}</span></td>
+              <td className="role-row-actions">
+                {member.credentials_immutable
+                  ? <span className="role-muted">Platform managed</span>
+                  : <>
+                    <button type="button" className="role-ghost" disabled={busy} onClick={() => void resetPersonPassword(member, run)}>Reset password</button>
+                    <button type="button" className="role-ghost" disabled={busy} onClick={() => run(`/users/${member.id}/access`, { is_active: member.status !== "Active" }, "PATCH")}>{member.status === "Active" ? "Disable" : "Enable"}</button>
+                  </>}
               </td>
             </tr>)}
           </tbody></table>
@@ -425,7 +585,7 @@ function MerchantAdmin({ merchants, busy, run }: {
               ) : merchant.company_approval === "APPROVED" && merchant.verification_status === "VERIFIED" ? (
                 <button type="button" className="role-ghost" disabled={busy} onClick={() => void statusAction(merchant.id, "suspend")}>Suspend</button>
               ) : (
-                <button type="button" className="role-primary" disabled={busy} onClick={() => void statusAction(merchant.id, "approve")}>Approve</button>
+                <span className="role-muted">Awaiting Finance review</span>
               )}
             </td>
           </tr>)}
@@ -849,7 +1009,8 @@ function FinanceHome({ page, data, busy, run, token, onDone, onError }: {
     <section className="role-card"><h2>Policies waiting</h2>
       {(data.policies ?? []).filter((policy) => policy.status === "pending").length === 0 ? <p className="role-muted">No policies are waiting.</p> : (data.policies ?? []).filter((policy) => policy.status === "pending").map((policy) => <article key={policy.id} className="role-row"><div><strong>{policy.name}</strong><span>{policy.beneficiary} · {money(policy.budget)}</span></div><button type="button" className="role-primary" disabled={busy} onClick={() => run(`/policies/${policy.id}/approval`)}>Approve</button></article>)}
     </section>
-    <section className="role-card"><h2>Merchant approval</h2>
+    <section className="role-card"><h2>Merchant approval requests</h2>
+      <p className="role-muted">New merchants submitted by organization admins appear here. Only Finance can approve or decline them.</p>
       {pendingMerchants.length === 0 ? <p className="role-muted">No merchants are waiting for approval.</p> : pendingMerchants.map((merchant) => <article key={merchant.id} className="role-row"><div><strong>{merchant.name}</strong><span>{merchant.code} · {merchant.status}</span></div>
         <div className="role-actions">
           {merchant.company_approval === "SUSPENDED"
@@ -909,7 +1070,25 @@ function FinanceHome({ page, data, busy, run, token, onDone, onError }: {
 }
 
 function VendorPages({ page, data, busy, run }: { page: string; data: Workspace; busy: boolean; run: (path: string, body?: object, method?: string) => Promise<boolean> }) {
+  const [paymentSearch, setPaymentSearch] = useState("");
+  const [qrImage, setQrImage] = useState("");
+  const [updatedAt, setUpdatedAt] = useState(() => new Date());
   const active = (data.allocations ?? []).find((item) => item.status === "active");
+  const payments = data.payments ?? [];
+  const merchant = data.vendor_merchant;
+  useEffect(() => { setUpdatedAt(new Date()); }, [data]);
+  useEffect(() => {
+    if (!data.vendor_qr_payload) {
+      setQrImage("");
+      return;
+    }
+    let cancelled = false;
+    import("qrcode")
+      .then(({ default: QRCode }) => QRCode.toDataURL(data.vendor_qr_payload!, { width: 260, margin: 2, color: { dark: "#000000", light: "#ffffff" } }))
+      .then((image) => { if (!cancelled) setQrImage(image); })
+      .catch(() => { if (!cancelled) setQrImage(""); });
+    return () => { cancelled = true; };
+  }, [data.vendor_qr_payload]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!active) return;
@@ -918,7 +1097,18 @@ function VendorPages({ page, data, busy, run }: { page: string; data: Workspace;
     const ok = await run("/invoices", { token_uid: active.token_uid, invoice_number: values.get("number"), amount: values.get("amount"), milestone: values.get("milestone"), evidence: values.get("evidence") });
     if (ok) form.reset();
   }
-  const received = (data.payments ?? []).reduce((sum, row) => sum + Number(row.amount), 0);
+  const today = new Date().toDateString();
+  const totalReceived = payments.reduce((sum, row) => sum + Number(row.amount), 0);
+  const receivedToday = payments.filter((row) => row.created_at && new Date(row.created_at).toDateString() === today)
+    .reduce((sum, row) => sum + Number(row.amount), 0);
+  const query = paymentSearch.trim().toLowerCase();
+  const visiblePayments = payments.filter((row) =>
+    !query || [row.id, row.payer_name, row.payer_id, row.description]
+      .some((value) => String(value ?? "").toLowerCase().includes(query)));
+  const lastPayment = payments[0]?.created_at
+    ? new Date(payments[0].created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })
+    : "None yet";
+  const pendingInvoices = (data.invoices ?? []).filter((invoice) => !["released", "refunded", "paid"].includes(invoice.status.toLowerCase())).length;
   if (page === "invoices") {
     return <>
       <div className="role-head"><div><h1>Invoices</h1><p className="role-muted">Submit milestone invoices against your escrow allocation.</p></div></div>
@@ -942,15 +1132,71 @@ function VendorPages({ page, data, busy, run }: { page: string; data: Workspace;
   if (page === "history") {
     return <>
       <div className="role-head"><div><h1>Payments</h1><p className="role-muted">Escrow releases and settled payments for this vendor.</p></div></div>
-      <section className="role-card"><h2>Payments received</h2><TxTable rows={data.payments ?? []} /></section>
+      <section className="role-card"><h2>Payment history ({payments.length})</h2>
+        <label className="vendor-search">Search payments<input type="search" placeholder="Payment, payer or description" value={paymentSearch} onChange={(event) => setPaymentSearch(event.target.value)} /></label>
+        <VendorPaymentTable rows={visiblePayments} empty={payments.length === 0 ? "No payments received yet." : "No payments match your search."} />
+      </section>
     </>;
   }
   return <>
-    <div className="role-head"><div><h1>Escrow</h1><p className="role-muted">Payments and escrow for this vendor. Simulated e₹ only.</p></div><span className="role-pill">{data.organization}</span></div>
-    <Stats items={[["Escrow available", money(data.balance ?? "0")], ["Received", money(received)], ["Invoices", String((data.invoices ?? []).length)], ["Payments", String((data.payments ?? []).length)]]} />
-    <section className="role-card"><h2>Your details</h2>
-      <dl className="role-details"><div><dt>Email</dt><dd>{data.email}</dd></div><div><dt>Organization</dt><dd>{data.organization ?? "—"}</dd></div><div><dt>Active allocation</dt><dd>{active ? `${active.policy} · ${money(active.remaining)}` : "None"}</dd></div></dl>
+    <div className="role-head">
+      <div><h1>{merchant?.name ?? "Vendor dashboard"}</h1><p className="role-muted">Payments received through the e₹ middleware.</p></div>
+      <span className="role-pill"><span className="vendor-live-dot" /> Live · updated {updatedAt.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</span>
+    </div>
+    {merchant && merchant.status !== "Verified" && <p className="role-alert bad">Your merchant account is {merchant.status.toLowerCase()}. QR payments will be declined until Finance approves it.</p>}
+    {!merchant && <p className="role-alert bad">This vendor account does not have a merchant profile yet. Ask your organization admin to add the vendor account.</p>}
+    <Stats items={[
+      ["Total received", money(totalReceived)],
+      ["Successful payments", String(payments.filter((row) => row.status === "settled").length)],
+      ["Received today", money(receivedToday)],
+      ["Last payment", lastPayment],
+    ]} />
+    <div className="vendor-dashboard-grid">
+      <section className="role-card"><h2>Merchant details</h2>
+        <dl className="role-details">
+          <div><dt>Vendor ID</dt><dd>{data.id}</dd></div>
+          <div><dt>Status</dt><dd><span className={`role-badge ${merchant?.payable ? "ok" : "wait"}`}>{merchant?.status ?? "Profile unavailable"}</span></dd></div>
+          <div><dt>Category</dt><dd>{merchant?.category_label ?? "—"}{merchant?.mcc ? ` (MCC ${merchant.mcc})` : ""}</dd></div>
+          <div><dt>Location</dt><dd>{[merchant?.city, merchant?.pin_code].filter(Boolean).join(" · ") || "—"}</dd></div>
+          {merchant?.lat != null && merchant.lng != null && <div><dt>Coordinates</dt><dd>{merchant.lat.toFixed(5)}, {merchant.lng.toFixed(5)}</dd></div>}
+          <div><dt>UPI ID</dt><dd>{merchant?.upi_vpa ?? "—"}</dd></div>
+          <div><dt>Receiving account</dt><dd>{merchant?.receiving_account ?? "Available after approval"}</dd></div>
+          <div><dt>Account balance</dt><dd><strong>{money(data.account_balance ?? "0")}</strong></dd></div>
+          {merchant?.verified_at && <div><dt>Verified</dt><dd>{when(merchant.verified_at)}</dd></div>}
+          <div><dt>Organization</dt><dd>{data.organization ?? "—"}</dd></div>
+          <div><dt>Active allocation</dt><dd>{active ? `${active.policy} · ${money(active.remaining)}` : "None"}</dd></div>
+        </dl>
+      </section>
+      <section className="role-card vendor-qr-card"><h2>Your payment QR code</h2>
+        {qrImage ? <img src={qrImage} alt={`Payment QR code for ${merchant?.name ?? data.name}`} className="vendor-qr-image" /> : <div className="vendor-qr-placeholder">QR code unavailable</div>}
+        <p className="role-muted">Employees can scan this code in their app. Payment amount and approval are handled by the server.</p>
+        {qrImage && <a className="role-ghost vendor-download" href={qrImage} download={`${merchant?.code ?? `vendor-${data.id}`}-qr.png`}>Download QR code</a>}
+      </section>
+    </div>
+    <section className="role-card"><h2>Recent invoices</h2>
+      {(data.invoices ?? []).length === 0 ? <p className="role-muted">No invoices submitted yet.</p> : <table><thead><tr><th>Number</th><th>Milestone</th><th>Amount</th><th>Status</th></tr></thead><tbody>
+        {(data.invoices ?? []).slice(0, 5).map((invoice) => <tr key={invoice.id}><td>{invoice.number}</td><td>{invoice.milestone}</td><td>{money(invoice.amount)}</td><td>{invoice.status}</td></tr>)}
+      </tbody></table>}
+    </section>
+    <section className="role-card"><h2>Payment history ({payments.length})</h2>
+      <label className="vendor-search">Search payments<input type="search" placeholder="Payment, payer or description" value={paymentSearch} onChange={(event) => setPaymentSearch(event.target.value)} /></label>
+      <VendorPaymentTable rows={visiblePayments} empty={payments.length === 0 ? "No payments received yet." : "No payments match your search."} />
     </section>
   </>;
+}
+
+function VendorPaymentTable({ rows, empty }: { rows: Tx[]; empty: string }) {
+  if (rows.length === 0) return <p className="role-muted">{empty}</p>;
+  return <div className="role-table-scroll" role="region" aria-label="Vendor payment history" tabIndex={0}>
+    <table><thead><tr><th>Payment</th><th>Paid by</th><th>Description</th><th>Amount</th><th>Received</th></tr></thead><tbody>
+      {rows.map((row) => <tr key={row.id}>
+        <td><strong>#{row.id}</strong><small className="role-muted">{row.status}</small></td>
+        <td>{row.payer_name ?? "Company"}<small className="role-muted">{row.payer_id ?? "Company escrow"}</small></td>
+        <td>{row.description || <span className="role-muted">—</span>}</td>
+        <td>{money(row.amount)}</td>
+        <td>{when(row.created_at)}</td>
+      </tr>)}
+    </tbody></table>
+  </div>;
 }
 

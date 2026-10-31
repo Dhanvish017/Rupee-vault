@@ -376,6 +376,23 @@ html[data-theme="dark"] .role-danger {
   font-size: clamp(15px, 2.5vw, 16px);
 }
 
+.vendor-dashboard-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(260px, .8fr);
+  align-items: stretch;
+  gap: 14px;
+}
+
+.vendor-dashboard-grid > .role-card { margin-top: 0; }
+.vendor-live-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #23a36d; vertical-align: 1px; }
+.vendor-qr-card { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.vendor-qr-card h2 { align-self: flex-start; }
+.vendor-qr-image { width: min(260px, 100%); aspect-ratio: 1; padding: 8px; background: #fff; border: 1px solid var(--role-line); border-radius: 10px; }
+.vendor-qr-placeholder { display: grid; place-items: center; width: min(260px, 100%); aspect-ratio: 1; border: 1px dashed var(--role-line); border-radius: 10px; color: var(--role-muted); }
+.vendor-download { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.vendor-search { display: grid; gap: 6px; max-width: 560px; margin: 10px 0 14px; color: var(--role-muted); font-size: 12px; font-weight: 700; }
+.vendor-search input { width: 100%; min-height: 42px; border: 1px solid var(--role-input-border); border-radius: 7px; padding: 9px 12px; background: var(--role-paper); color: var(--role-ink); font: inherit; }
+
 .role-split {
   display: grid;
   grid-template-columns: minmax(240px, .8fr) minmax(0, 1.2fr);
@@ -810,6 +827,8 @@ html[data-theme="dark"] .role-danger {
   .role-cards {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .vendor-dashboard-grid { grid-template-columns: minmax(0, 1fr); }
 
   .role-shell table {
     min-width: 480px;
