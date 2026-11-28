@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="Airline">
+  <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7fb2ff"/><stop offset="1" stop-color="#dcebff"/></linearGradient></defs>
+  <rect width="320" height="180" fill="url(#sky)"/>
+  <g fill="#ffffff" opacity="0.85"><ellipse cx="70" cy="50" rx="34" ry="12"/><ellipse cx="250" cy="130" rx="40" ry="13"/><ellipse cx="230" cy="44" rx="24" ry="9"/></g>
+  <g transform="translate(160 92) rotate(-12)">
+    <path d="M-92 0 Q-80 -14 -40 -14 L70 -14 Q96 -14 100 0 Q96 14 70 14 L-40 14 Q-80 14 -92 0 Z" fill="#0f2463"/>
+    <path d="M-10 -12 L30 -62 L48 -62 L28 -12 Z" fill="#1d3a8f"/>
+    <path d="M-10 12 L30 62 L48 62 L28 12 Z" fill="#1d3a8f"/>
+    <path d="M-80 -10 L-70 -40 L-58 -40 L-60 -10 Z" fill="#ffd36b"/>
+    <g fill="#cfe0ff"><circle cx="60" cy="-4" r="3"/><circle cx="46" cy="-4" r="3"/><circle cx="32" cy="-4" r="3"/><circle cx="18" cy="-4" r="3"/><circle cx="4" cy="-4" r="3"/><circle cx="-10" cy="-4" r="3"/></g>
+    <path d="M84 -8 Q94 -6 96 0 L84 0 Z" fill="#cfe0ff"/>
+  </g>
+</svg>

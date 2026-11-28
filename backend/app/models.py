@@ -329,3 +329,119 @@ class PaymentEvaluation(Base):
     merchant_code: Mapped[str | None] = mapped_column(String(80))
     decision: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class FinanceService(Base):
+    """Company payment service enabled by the Organization Admin for Finance.
+
+    One row per organization/service key. Finance configures the amount, AutoPay
+    and reminders; the Organization Admin only decides whether the service is
+    visible in the Finance Dashboard.
+    """
+
+    __tablename__ = "finance_services"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "service_key", name="uq_finance_service_org_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
+    service_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    configured: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    autopay_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    reminder_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    billing_cycle: Mapped[str | None] = mapped_column(String(30))
+    next_due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    provider_name: Mapped[str | None] = mapped_column(String(150))
+    account_reference: Mapped[str | None] = mapped_column(String(255))
+    meta: Mapped[dict] = mapped_column("metadata", JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class FinanceServicePayment(Base):
+    """Immutable company payment history for finance services."""
+
+    __tablename__ = "finance_service_payments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
+    service_id: Mapped[int] = mapped_column(ForeignKey("finance_services.id"), index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="settled", nullable=False)
+    payment_method: Mapped[str] = mapped_column(String(50), default="company_wallet", nullable=False)
+    autopay: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reference: Mapped[str | None] = mapped_column(String(150))
+    description: Mapped[str | None] = mapped_column(Text)
+    ledger_transaction_id: Mapped[str | None] = mapped_column(String(150))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CorporateBudget(Base):
+    """Organization corporate payment budget (annual + monthly envelope)."""
+
+    __tablename__ = "corporate_budgets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id"), index=True, unique=True
+    )
+    annual_budget: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("0"), nullable=False)
+    monthly_budget: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("0"), nullable=False)
+    spent_this_month: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("0"), nullable=False)
+    spent_this_year: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("0"), nullable=False)
+    period_month: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    period_year: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class FinanceSoftwareSubscription(Base):
+    """A specific software subscription (Cursor, Claude, Azure...) under the
+    enabled software_subscriptions service."""
+
+    __tablename__ = "finance_software_subscriptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
+    provider_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    plan_name: Mapped[str | None] = mapped_column(String(150))
+    seats: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    billing_cycle: Mapped[str] = mapped_column(String(30), default="monthly", nullable=False)
+    next_due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    autopay_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    reminder_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    account_reference: Mapped[str | None] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class NewUiRecord(Base):
+    """Organization-scoped JSON records used by the React UI adapter.
+
+    These records are separate from the e₹ ledger, policy engine, vendor portal,
+    and escrow flows. They only back the new UI's directories and workflow state.
+    organization_id = 0 is the platform-wide catalog namespace.
+    """
+
+    __tablename__ = "new_ui_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    collection: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    record_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    data: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", "collection", "record_id", name="uq_new_ui_record_key"),
+    )

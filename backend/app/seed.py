@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.database import SessionLocal
+from app.finance_services import ensure_finance_services
 from app.immutable_accounts import demo_account_rows, password_for_role, sync_immutable_accounts, validate_immutable_settings
 from app.ledger import append_transaction
 from app.merchant_codes import DEMO_TRAVEL_CODES, OVERALL_MERCHANTS
@@ -110,6 +111,7 @@ def seed() -> None:
             for note in sync_immutable_accounts(db):
                 print(note)
             registry = seed_merchant_registry(db, org.id)
+            ensure_finance_services(db, org.id)
             travel = db.scalar(select(Policy).where(Policy.organization_id == org.id, Policy.name == "Corporate Travel Allowance"))
             if travel is not None:
                 config = dict(travel.config or {})
@@ -160,6 +162,7 @@ def seed() -> None:
         org = Organization(name="Northstar Demo Organization")
         db.add(org)
         db.flush()
+        ensure_finance_services(db, org.id)
         db.add_all(
             [
                 PlatformSetting(key="treasury_label", value={"value": "Local simulated treasury"}),

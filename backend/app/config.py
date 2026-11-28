@@ -18,13 +18,22 @@ class Settings(BaseSettings):
     access_token_minutes: int = 60
     demo_password: str | None = None
     # Immutable platform accounts — email/password only changeable via .env (+ seed sync).
-    superadmin_email: str = "spandanaindira19@gmail.com"
-    superadmin_password: str = "Spandu@19090"
-    finance_email: str = "spandanaindira02@gmail.com"
-    finance_password: str = "Spandu@19090"
+
+    # superadmin_email: str = "spandanaindira19@gmail.com"
+    # superadmin_password: str = "Spandu@19090"
+    # finance_email: str = "spandanaindira02@gmail.com"
+    # finance_password: str = "Spandu@19090"
+
+    superadmin_email: str 
+    superadmin_password: str 
+    finance_email: str 
+    finance_password: str 
+    
     signing_key_path: str = str(_BACKEND_ROOT / ".local" / "ed25519-private.pem")
     frontend_origin: str = "http://localhost:5173"
     rate_limit: str = "120/minute"
+    # Tests run without SMTP: verification codes go to the in-memory outbox.
+    erupee_testing: bool = False
     simulated_treasury_balance: Decimal = Field(
         default=Decimal("1000000.00"), gt=0, max_digits=14, decimal_places=2
     )

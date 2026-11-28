@@ -1,5 +1,6 @@
 import csv
 import io
+import logging
 import re
 import time
 import uuid
@@ -15,9 +16,8 @@ from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,10 @@ from app.dependencies import current_user, require_org, require_roles
 from app.ledger import append_transaction, verify_ledger
 from app.models import (
     AuditEvent,
+    CorporateBudget,
+    FinanceService,
+    FinanceServicePayment,
+    FinanceSoftwareSubscription,
     Invoice,
     JournalEntry,
     LedgerTransaction,
@@ -39,11 +43,17 @@ from app.models import (
     User,
 )
 from app.policy import evaluate_payment
+from app.rate_limit import limiter
+from app.ui_common import csv_response
 from app.schemas import (
     AllocationInput,
+    CorporateBudgetInput,
     EmployeeInput,
     ExceptionDecision,
     ExceptionInput,
+    FinanceBillFetchInput,
+    FinanceServicePayInput,
+    FinanceServiceUpdate,
     InvoiceInput,
     MccCategoryInput,
     MerchantAllowInput,
@@ -57,13 +67,21 @@ from app.schemas import (
     OrganizationAdminInput,
     OrganizationInput,
     OrganizationSettingsInput,
+    GenericMessageOutput,
     PasswordChangeInput,
+    PasswordResetConfirmInput,
+    PasswordResetRequestInput,
+    PlatformStatsOutput,
+    SuperAdminDashboardStatsOutput,
     PaymentEvaluateInput,
     PaymentInput,
     PlatformSettingsInput,
     PolicyInput,
     PolicyStatusInput,
+    PolicyApprovalDecision,
     AccountAccessInput,
+    SoftwareSubscriptionInput,
+    SoftwareSubscriptionUpdate,
     UserPasswordResetInput,
     LoginOutput,
     MfaInput,
@@ -76,7 +94,6 @@ from app.schemas import (
 from app.security import create_access_token, create_mfa_token, read_token_claims, verify_password
 
 settings = get_settings()
-limiter = Limiter(key_func=get_remote_address, default_limits=[settings.rate_limit])
 
 
 @asynccontextmanager
@@ -107,10 +124,23 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=frontend_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
-# Insurance API is disabled for now (routes live in app.insurance_api if re-enabled).
+from app.insurance_api import router as insurance_router
+from app.ui_company import router as ui_company_router
+from app.ui_employee import router as ui_employee_router
+from app.ui_gateway import router as ui_gateway_router
+from app.ui_organization import router as ui_organization_router
+from app.ui_superadmin import router as ui_superadmin_router
+
+app.include_router(insurance_router)
+# Additive adapters for the new React UI. None of these replace existing routes.
+app.include_router(ui_company_router)
+app.include_router(ui_gateway_router)
+app.include_router(ui_organization_router)
+app.include_router(ui_employee_router)
+app.include_router(ui_superadmin_router)
 
 
 def organization_id(user: User) -> int:
@@ -271,8 +301,18 @@ def health(db: Session = Depends(get_db)):
     org_count = db.execute(text("SELECT COUNT(*) FROM organizations")).scalar()
     user_count = db.execute(text("SELECT COUNT(*) FROM users")).scalar()
     merchant_count = db.execute(text("SELECT COUNT(*) FROM merchants")).scalar()
+    gateway_setting = db.get(PlatformSetting, "razorpay_config")
+    gateway_value = gateway_setting.value if gateway_setting and isinstance(gateway_setting.value, dict) else {}
     return {
         "status": "ok",
+        "ok": True,
+        "configured": bool(gateway_value.get("configured")),
+        "mode": gateway_value.get("mode", "test"),
+        "webhookConfigured": bool(
+            gateway_value.get("webhookConfigured") or gateway_value.get("webhookSecretFingerprint")
+        ),
+        # Gateway configuration/status only: no Razorpay money flow is enabled here.
+        "livePaymentsEnabled": False,
         "database": {
             "connected": True,
             "engine": "postgresql",
@@ -301,29 +341,35 @@ def login(
     request: Request,
     response: Response,
     form: Annotated[OAuth2PasswordRequestForm, Depends()],
+    captcha_id: Annotated[str, Form()] = "",
     captcha_answer: Annotated[str, Form()] = "",
     db: Session = Depends(get_db),
 ):
     response.headers["Cache-Control"] = "no-store"
+    from app.captcha import verify as verify_captcha
+
+    # The challenge is single-use and checked before credentials so a script
+    # cannot brute-force passwords without solving the picture.
+    if not verify_captcha(captcha_id, captcha_answer):
+        record_failed_login()
+        raise HTTPException(status_code=400, detail="Captcha is incorrect or expired. Refresh the code and try again.")
     user = db.scalar(select(User).where(func.lower(User.email) == form.username.lower()))
     password_ok = user is not None and verify_password(form.password, user.password_hash)
-    if not captcha_answer.strip():
-        record_failed_login()
-        raise HTTPException(status_code=400, detail="Captcha is required.")
     if user is None or not user.is_active or not password_ok:
         record_failed_login()
         raise HTTPException(status_code=401, detail="Email or password is incorrect.")
 
     from app.email_otp import issue_and_deliver, mask_email
 
-    _code, delivery = issue_and_deliver(user_id=user.id, to_email=user.email, full_name=user.full_name)
+    code, delivery = issue_and_deliver(user_id=user.id, to_email=user.email, full_name=user.full_name)
     if not delivery.sent:
         raise HTTPException(status_code=503, detail=delivery.detail)
     return LoginOutput(
         mfa_required=True,
         mfa_token=create_mfa_token(user, "mfa_verify"),
         email_hint=mask_email(user.email),
-        delivery_mode="smtp",
+        delivery_mode=delivery.mode,
+        demo_code=code if settings.erupee_testing else None,
     )
 
 
@@ -349,15 +395,6 @@ def confirm_mfa(data: MfaInput, request: Request, response: Response, db: Sessio
     response.headers["Cache-Control"] = "no-store"
     user = _mfa_user_from_token(data.mfa_token, db)
     code_ok = verify_code(user.id, data.code)
-    # #region agent log
-    try:
-        import json
-        from pathlib import Path
-        with Path(r"d:\AI SAMRAT\25-10-2026\ERP_DUMMY\.cursor\debug-f66c1b.log").open("a", encoding="utf-8") as _log:
-            _log.write(json.dumps({"sessionId": "f66c1b", "runId": "post-fix", "hypothesisId": "F", "location": "main.py:mfa", "message": "second step", "data": {"purpose": "mfa_verify", "active": True, "code_len": len(data.code), "code_ok": code_ok}, "timestamp": int(time.time() * 1000)}) + "\n")
-    except Exception:
-        pass
-    # #endregion
     if not code_ok:
         record_failed_login()
         raise HTTPException(status_code=401, detail="That email verification code is incorrect or has expired.")
@@ -374,7 +411,7 @@ def resend_mfa(data: MfaResendInput, request: Request, response: Response, db: S
     _code, delivery = issue_and_deliver(user_id=user.id, to_email=user.email, full_name=user.full_name)
     if not delivery.sent:
         raise HTTPException(status_code=503, detail=delivery.detail)
-    return MfaResendOutput(email_hint=mask_email(user.email), delivery_mode="smtp")
+    return MfaResendOutput(email_hint=mask_email(user.email), delivery_mode=delivery.mode)
 
 
 @app.get("/api/auth/me", response_model=UserOutput)
@@ -404,16 +441,6 @@ def change_password(
         )
     same_password = data.new_password == data.current_password
     current_matches = verify_password(data.current_password, user.password_hash)
-    # #region agent log
-    try:
-        import json
-        import time
-        from pathlib import Path
-        with Path(r"d:\AI SAMRAT\25-10-2026\ERP_DUMMY\.cursor\debug-f66c1b.log").open("a", encoding="utf-8") as _log:
-            _log.write(json.dumps({"sessionId": "f66c1b", "hypothesisId": "B", "location": "main.py:change_password", "message": "password check", "data": {"user_id": user.id, "role": user.role, "current_len": len(data.current_password), "new_len": len(data.new_password), "same_password": same_password, "current_matches": current_matches}, "timestamp": int(time.time() * 1000)}) + "\n")
-    except Exception:
-        pass
-    # #endregion
     if same_password:
         raise HTTPException(status_code=422, detail="Choose a password that is different from the current one.")
     if not current_matches:
@@ -425,6 +452,297 @@ def change_password(
     audit(db, user, "account.password_changed", "user", str(user.id), {})
     db.commit()
     return {"changed": True}
+
+
+_PASSWORD_RESET_GENERIC = "If an account exists for that email, a reset code has been sent."
+logger = logging.getLogger("erupee.auth")
+
+
+@app.post("/api/auth/logout", response_model=GenericMessageOutput)
+@limiter.limit("10/minute")
+def logout(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """JWTs are stateless; record the sign-out so the audit trail stays complete."""
+    audit(db, user, "account.logout", "user", str(user.id), {})
+    db.commit()
+    return {"message": "Signed out."}
+
+
+@app.post("/api/auth/password-reset/request", response_model=GenericMessageOutput)
+@limiter.limit("5/minute")
+def request_password_reset(data: PasswordResetRequestInput, request: Request, db: Session = Depends(get_db)):
+    from app.email_otp import issue_and_deliver_reset
+    from app.immutable_accounts import is_immutable_account
+
+    email = data.email.strip().lower()
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
+    if user is not None and user.is_active and not is_immutable_account(user):
+        try:
+            _code, delivery = issue_and_deliver_reset(
+                user_id=user.id, to_email=user.email, full_name=user.full_name
+            )
+            if delivery.sent:
+                audit(db, user, "account.password_reset_requested", "user", str(user.id), {})
+                db.commit()
+        except Exception:
+            # Never leak whether an account exists or why delivery failed.
+            logger.exception("Password reset delivery failed for a requested address")
+    return {"message": _PASSWORD_RESET_GENERIC}
+
+
+@app.post("/api/auth/password-reset/confirm", response_model=GenericMessageOutput)
+@limiter.limit("8/minute")
+def confirm_password_reset(data: PasswordResetConfirmInput, request: Request, db: Session = Depends(get_db)):
+    from app.email_otp import verify_reset_code
+    from app.immutable_accounts import is_immutable_account
+    from app.security import hash_password
+
+    email = data.email.strip().lower()
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
+    if (
+        user is None
+        or not user.is_active
+        or is_immutable_account(user)
+        or not verify_reset_code(user.id, data.code)
+    ):
+        raise HTTPException(status_code=400, detail="That reset code is incorrect or has expired.")
+    user.password_hash = hash_password(data.password)
+    user.provisioned_password = None
+    audit(db, user, "account.password_reset_completed", "user", str(user.id), {})
+    db.commit()
+    return {"message": "Your password has been updated. You can sign in again."}
+
+
+@app.get("/api/superadmin/dashboard-stats", response_model=SuperAdminDashboardStatsOutput)
+@limiter.limit("60/minute")
+def superadmin_dashboard_stats(
+    request: Request,
+    user: User = Depends(require_roles("super_admin")),
+    db: Session = Depends(get_db),
+):
+    """Platform-wide read-only summary for the new super-admin dashboard."""
+    organizations = list(db.scalars(select(Organization)).all())
+    org_by_id = {org.id: org for org in organizations}
+    users = list(db.scalars(select(User)).all())
+    user_by_id = {u.id: u for u in users}
+    transactions = list(db.scalars(select(LedgerTransaction)).all())
+    subscriptions = list(db.scalars(select(FinanceSoftwareSubscription)).all())
+    audit_events = list(db.scalars(select(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(8)))
+
+    def count_where(model, column, value):
+        return db.scalar(select(func.count()).select_from(model).where(column == value)) or 0
+
+    pending = (
+        count_where(PaymentException, PaymentException.status, "pending")
+        + count_where(Policy, Policy.status, "pending")
+        + count_where(Invoice, Invoice.status, "submitted")
+    )
+    active_subs = count_where(FinanceSoftwareSubscription, FinanceSoftwareSubscription.status, "active")
+    expired_subs = count_where(FinanceSoftwareSubscription, FinanceSoftwareSubscription.status, "expired")
+
+    def month_key(value):
+        return value.strftime("%Y-%m") if value is not None else ""
+
+    def month_label(key):
+        parsed = datetime.strptime(key, "%Y-%m")
+        return parsed.strftime("%b %Y")
+
+    onboarding = {}
+    for org in organizations:
+        key = month_key(org.created_at)
+        if key:
+            onboarding[key] = onboarding.get(key, 0) + 1
+    txn_months = {}
+    org_activity = {}
+    for txn in transactions:
+        key = month_key(txn.created_at)
+        if not key:
+            continue
+        bucket = txn_months.setdefault(key, {"volumePaise": 0, "count": 0})
+        bucket["count"] += 1
+        bucket["volumePaise"] += int(Decimal(str(txn.amount)) * 100)
+        if txn.organization_id is not None and txn.status == "settled":
+            org_activity[key] = org_activity.get(key, 0) + 1
+
+    now = datetime.now(timezone.utc)
+
+    def as_utc(value):
+        return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
+
+    recent = []
+    for event in audit_events:
+        delta = (now - as_utc(event.created_at)).total_seconds() if event.created_at else 0
+        if delta < 60:
+            when = "Just now"
+        elif delta < 3600:
+            when = f"{int(delta // 60)}m ago"
+        elif delta < 86400:
+            when = f"{int(delta // 3600)}h ago"
+        else:
+            when = f"{int(delta // 86400)}d ago"
+        actor = user_by_id.get(event.actor_id)
+        org = org_by_id.get(event.organization_id)
+        recent.append({
+            "id": str(event.id),
+            "action": event.action,
+            "title": event.action.replace(".", " ").replace("_", " ").title(),
+            "description": f"{actor.full_name if actor else 'System'} · {event.object_type}",
+            "time": when,
+            "companyName": org.name if org else "Rupee Vault Platform",
+        })
+
+    nearing_expiry = []
+    for sub in subscriptions:
+        if sub.next_due_date is None or sub.status != "active":
+            continue
+        days_left = (as_utc(sub.next_due_date) - now).days
+        if 0 <= days_left <= 30:
+            org = org_by_id.get(sub.organization_id)
+            nearing_expiry.append({
+                "id": str(sub.id),
+                "companyName": org.name if org else "Unknown organization",
+                "planName": sub.plan_name or sub.provider_name,
+                "expiryDate": sub.next_due_date.isoformat(),
+                "daysLeft": days_left,
+            })
+
+    return {
+        "metrics": {
+            "totalOrganizations": len(organizations),
+            "activeOrganizations": sum(1 for o in organizations if o.status == "active"),
+            "pendingApprovals": pending,
+            "suspendedOrganizations": sum(1 for o in organizations if o.status == "suspended"),
+            "activeSubscriptions": active_subs,
+            "expiredSubscriptions": expired_subs,
+            "totalRegisteredUsers": len(users),
+            "pendingUserApprovals": 0,
+            "totalTransactions": len(transactions),
+            "platformActivityScore": 100 if organizations else 98,
+        },
+        "charts": {
+            "onboardingTrends": [{"month": month_label(k), "count": onboarding[k]} for k in sorted(onboarding)],
+            "activeVsSuspended": {
+                "active": sum(1 for o in organizations if o.status == "active"),
+                "suspended": sum(1 for o in organizations if o.status == "suspended"),
+                "pending": sum(1 for o in organizations if o.status in ("pending", "under_review")),
+                "expired": expired_subs,
+            },
+            "planDistribution": [
+                {"plan": plan, "count": sum(1 for o in organizations if (o.plan or "PoC") == plan)}
+                for plan in sorted({(o.plan or "PoC") for o in organizations})
+            ],
+            "expiryTrends": [
+                {"label": "Active", "count": active_subs},
+                {"label": "Expiring in 30 days", "count": len(nearing_expiry)},
+                {"label": "Expired", "count": expired_subs},
+            ],
+            "organizationActivity": [
+                {"month": month_label(k), "activeCount": org_activity[k]} for k in sorted(org_activity)
+            ],
+            "transactionTrends": [
+                {"month": month_label(k), "volumePaise": txn_months[k]["volumePaise"], "count": txn_months[k]["count"]}
+                for k in sorted(txn_months)
+            ],
+        },
+        "recentActivities": recent,
+        "pendingOnboarding": [
+            {
+                "id": str(org.id),
+                "name": org.name,
+                "cin": "",
+                "gstin": "",
+                "createdAt": org.created_at.isoformat() if org.created_at else "",
+                "status": org.status,
+            }
+            for org in organizations
+            if org.status in ("pending", "under_review")
+        ],
+        "subscriptionsNearingExpiry": nearing_expiry,
+    }
+
+
+@app.get("/api/admin/platform-stats", response_model=PlatformStatsOutput)
+@limiter.limit("60/minute")
+def admin_platform_stats(
+    request: Request,
+    user: User = Depends(require_roles("super_admin")),
+    db: Session = Depends(get_db),
+):
+    """Legacy-compatible platform stats for the super-admin reports screen."""
+    overview = superadmin_dashboard_stats(request, user, db)
+    organizations = list(db.scalars(select(Organization)).all())
+    transactions = list(db.scalars(select(LedgerTransaction)).all())
+
+    def paise(value):
+        return int(Decimal(str(value)) * 100)
+
+    total_funds = sum(paise(tx.amount) for tx in transactions if tx.status == "settled")
+    total_expenses = sum(
+        paise(tx.amount) for tx in transactions if tx.status == "settled" and tx.kind != "issuance"
+    )
+    settled = sum(1 for tx in transactions if tx.status == "settled")
+    failed_rate = round(100 * (len(transactions) - settled) / len(transactions)) if transactions else 0
+    colors = ["#5b6cf0", "#38bdf8", "#f59e0b", "#ef4444", "#10b981", "#8b5cf6"]
+    kind_totals = {}
+    for tx in transactions:
+        kind = (tx.kind or "other").replace("_", " ").title()
+        kind_totals[kind] = kind_totals.get(kind, 0) + paise(tx.amount)
+    grand_total = sum(kind_totals.values()) or 1
+
+    companies = []
+    for org in organizations:
+        payment_total = sum(paise(tx.amount) for tx in transactions if tx.organization_id == org.id)
+        companies.append({
+            "id": str(org.id),
+            "name": org.name,
+            "createdAt": org.created_at.isoformat() if org.created_at else "",
+            "userCount": db.scalar(
+                select(func.count()).select_from(User).where(User.organization_id == org.id)
+            ) or 0,
+            "totalPaymentsPaise": payment_total,
+            "status": org.status if org.status in ("active", "suspended", "inactive") else "inactive",
+        })
+
+    metrics = overview["metrics"]
+    return {
+        "totalCompanies": metrics["totalOrganizations"],
+        "activeCompanies": metrics["activeOrganizations"],
+        "suspendedCompanies": metrics["suspendedOrganizations"],
+        "inactiveCompanies": sum(1 for org in organizations if org.status not in ("active", "suspended")),
+        "totalUsers": metrics["totalRegisteredUsers"],
+        "totalTransactions": metrics["totalTransactions"],
+        "totalFundsPaise": total_funds,
+        "totalExpensesPaise": total_expenses,
+        "successRate": 100 - failed_rate,
+        "failedRate": failed_rate,
+        "companies": companies,
+        "recentActivities": [
+            {
+                "id": item["id"],
+                "title": item["title"],
+                "description": item["description"],
+                "time": item["time"],
+                "icon": item.get("icon", "⚡"),
+                "color": item.get("color", "#5b6cf0"),
+            }
+            for item in overview["recentActivities"]
+        ],
+        "spendingCategories": [
+            {
+                "name": name,
+                "percentage": round(100 * value / grand_total),
+                "color": colors[index % len(colors)],
+            }
+            for index, (name, value) in enumerate(sorted(kind_totals.items()))
+        ],
+        "monthlyData": [
+            {
+                "month": item["month"],
+                "funds": item["volumePaise"],
+                "expenses": item["volumePaise"],
+            }
+            for item in overview["charts"]["transactionTrends"]
+        ],
+    }
 
 
 @app.get("/api/organizations")
@@ -452,6 +770,9 @@ def create_organization(
     org = Organization(name=data.name.strip(), cin_number=cin, gst_number=gst)
     db.add(org)
     db.flush()
+    from app.finance_services import ensure_finance_services
+
+    ensure_finance_services(db, org.id)
     audit(
         db,
         user,
@@ -535,11 +856,22 @@ def workspace(
     if user.role == "super_admin":
         raise HTTPException(status_code=403, detail="Super admin uses the platform pages.")
     from app.expiry import process_org_expiries
+    from app.finance_services import (
+        ensure_finance_services,
+        process_due_finance_services,
+        refresh_due_bills,
+    )
     from app.workspace import workspace_for
 
     # Expired allocations auto-return unspent funds to the company wallet.
     if user.organization_id is not None:
         process_org_expiries(db, user.organization_id, user.id)
+        # First load creates the default company payment catalogue.
+        ensure_finance_services(db, user.organization_id)
+        if user.role == "finance":
+            # Automatic monthly bill refresh, then lazy AutoPay settlement.
+            refresh_due_bills(db, user.organization_id, user)
+            process_due_finance_services(db, user.organization_id, user.id)
         db.commit()
     return workspace_for(db, user)
 
@@ -1227,69 +1559,85 @@ def resolve_merchant(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("employee")),
 ):
-    """Resolve signed app QR, merchant ID, registered VPA, or UPI payee VPA (lookup only — no real UPI)."""
+    """Resolve only signed ERP-generated merchant QR codes for employee payments."""
     from app.merchant_codes import code_from_scan
-    from app.rule_engine import validate_vpa
-    from sqlalchemy import or_
+    from app.merchant_registry import merchant_is_payable, serialize_merchant_public
+    from app.rule_engine import merchant_where_allowed
 
     org_id = organization_id(user)
-    raw = data.code.strip()
-    merchant = None
-    try:
-        code = code_from_scan(raw)
-        merchant = db.scalar(
-            select(Merchant).where(Merchant.organization_id == org_id, Merchant.merchant_code == code)
-        )
-    except ValueError:
-        # UPI QR / VPA lookup — ignore amount/category in payload; VPA only.
-        vpa = None
-        if "pa=" in raw or "upi://" in raw.lower():
-            match = re.search(r"(?:[?&]pa=|upi://pay\?pa=)([^&]+)", raw, flags=re.I)
-            if match:
-                vpa = match.group(1)
-        else:
-            try:
-                vpa = validate_vpa(raw)
-            except ValueError:
-                vpa = None
-        if not vpa:
-            raise HTTPException(
-                status_code=422,
-                detail="Invalid QR, unknown merchant, or unregistered UPI VPA.",
-            ) from None
-        merchant = db.scalar(
-            select(Merchant).where(
-                Merchant.organization_id == org_id,
-                or_(func.lower(Merchant.upi_vpa) == vpa.lower(), Merchant.merchant_code == vpa),
-            )
-        )
-        if merchant is None:
-            raise HTTPException(status_code=404, detail="Unregistered UPI VPA — cannot look up a simulated merchant.")
-    from app.merchant_registry import merchant_is_payable, serialize_merchant_public
+    raw = (data.code or "").strip()
 
-    if merchant is None or not merchant_is_payable(merchant):
-        raise HTTPException(status_code=403, detail="Your organization admin has not approved this merchant for payments.")
-    allowed: set[str] = set()
+    # Reject plain text, merchant codes, UPI QR codes, and unrelated QR codes.
+    # Only QR payloads generated by this ERP application are accepted.
+    if not raw.lower().startswith("erupee://pay?"):
+        raise HTTPException(
+            status_code=403,
+            detail="Unauthorised QR Code. Please scan an approved ERP vendor QR code.",
+        )
+
+    # Verify the QR signature and extract the registered merchant code.
+    try:
+        merchant_code = code_from_scan(raw)
+    except ValueError:
+        raise HTTPException(
+            status_code=403,
+            detail="Unauthorised QR Code. This QR code is invalid or has been modified.",
+        ) from None
+
+    # The merchant must belong to the employee's own organization.
+    merchant = db.scalar(
+        select(Merchant).where(
+            Merchant.organization_id == org_id,
+            Merchant.merchant_code == merchant_code,
+        )
+    )
+    if merchant is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Unauthorised QR Code. This vendor is not registered in your organization.",
+        )
+
+    # The merchant must be verified, approved, and active for payments.
+    if not merchant_is_payable(merchant):
+        raise HTTPException(
+            status_code=403,
+            detail="Unauthorised QR Code. This vendor is not approved for payments.",
+        )
+
+    # The employee must have an active, unexpired token with an active policy
+    # that permits payments to this merchant.
     now = datetime.now(timezone.utc)
     tokens = db.scalars(
         select(Token).where(
-            Token.owner_id == user.id, Token.organization_id == org_id, Token.status == "active"
+            Token.owner_id == user.id,
+            Token.organization_id == org_id,
+            Token.status == "active",
         )
     ).all()
+
+    merchant_allowed = False
     for owned in tokens:
-        expiry = owned.valid_until if owned.valid_until.tzinfo else owned.valid_until.replace(tzinfo=timezone.utc)
+        expiry = owned.valid_until
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
         if expiry <= now:
             continue
+
         policy = db.get(Policy, owned.policy_id)
         if policy is None or policy.status != "active":
             continue
-        from app.rule_engine import merchant_where_allowed
 
-        ok, _code, _msg = merchant_where_allowed(policy.config or {}, merchant)
-        if ok:
-            allowed.add(merchant.merchant_code)
-    if merchant.merchant_code not in allowed:
-        raise HTTPException(status_code=403, detail="This merchant is not on your spending policy.")
+        allowed, _code, _message = merchant_where_allowed(policy.config or {}, merchant)
+        if allowed:
+            merchant_allowed = True
+            break
+
+    if not merchant_allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="This merchant is not on your spending policy.",
+        )
+
     row = serialize_merchant_public(merchant)
     return {
         "code": merchant.merchant_code,
@@ -1386,24 +1734,88 @@ def create_policy(
     return {"id": policy.id, "name": policy.name, "config": policy.config}
 
 
+# @app.post("/api/policies/{policy_id}/approval")
+# def approve_policy(
+#     policy_id: int,
+#     db: Session = Depends(get_db),
+#     user: User = Depends(require_roles("finance")),
+# ):
+#     policy = db.scalar(
+#         select(Policy).where(
+#             Policy.id == policy_id, Policy.organization_id == organization_id(user)
+#         ).with_for_update()
+#     )
+#     if policy is None or policy.status != "pending":
+#         raise HTTPException(status_code=404, detail="Pending policy was not found.")
+#     policy.status = "active"
+#     audit(db, user, "policy.approved", "policy", str(policy.id), {})
+#     db.commit()
+#     return {"id": policy.id, "name": policy.name, "status": policy.status}
+
 @app.post("/api/policies/{policy_id}/approval")
 def approve_policy(
     policy_id: int,
+    data: PolicyApprovalDecision,
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("finance")),
 ):
     policy = db.scalar(
         select(Policy).where(
-            Policy.id == policy_id, Policy.organization_id == organization_id(user)
+            Policy.id == policy_id,
+            Policy.organization_id == organization_id(user),
         ).with_for_update()
     )
-    if policy is None or policy.status != "pending":
-        raise HTTPException(status_code=404, detail="Pending policy was not found.")
-    policy.status = "active"
-    audit(db, user, "policy.approved", "policy", str(policy.id), {})
-    db.commit()
-    return {"id": policy.id, "name": policy.name, "status": policy.status}
 
+    if policy is None or policy.status != "pending":
+        raise HTTPException(
+            status_code=404,
+            detail="Pending policy was not found."
+        )
+
+    review_reason = (data.reason or "").strip()
+
+    # A rejection must always include a meaningful explanation.
+    if not data.approved and not (5 <= len(review_reason) <= 500):
+        raise HTTPException(
+            status_code=422,
+            detail="Rejection reason must contain between 5 and 500 characters."
+        )
+
+    # Approve or reject the policy.
+    policy.status = "active" if data.approved else "rejected"
+
+    # Store Finance review details in the existing JSON config.
+    policy.config = {
+        **(policy.config or {}),
+        "finance_review_reason": review_reason or None,
+        "finance_reviewed_by": user.id,
+        "finance_reviewed_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    action = "policy.approved" if data.approved else "policy.rejected"
+
+    audit(
+        db,
+        user,
+        action,
+        "policy",
+        str(policy.id),
+        {
+            "policy_name": policy.name,
+            "decision": "approved" if data.approved else "rejected",
+            "reason": review_reason or None,
+        },
+    )
+
+    db.commit()
+    db.refresh(policy)
+
+    return {
+        "id": policy.id,
+        "name": policy.name,
+        "status": policy.status,
+        "finance_review_reason": policy.config.get("finance_review_reason"),
+    }
 
 @app.post("/api/policies/{policy_id}/status")
 def set_policy_status(
@@ -1766,12 +2178,32 @@ def decide_payment_exception(
         )
         audit(db, user, "payment_exception.settled", "transaction", str(settlement.id),
               {"exception_id": item.id, "original_attempt_id": original.id, "purpose_rechecked": True})
+    # item.status = "approved" if data.approved else "rejected"
+    # item.reviewer_id = user.id
+    # item.decision_reason = data.reason.strip()
+    # item.reviewed_at = datetime.now(timezone.utc)
+    # audit(db, user, f"payment_exception.{item.status}", "exception", str(item.id), {})
+    # db.commit()
     item.status = "approved" if data.approved else "rejected"
     item.reviewer_id = user.id
     item.decision_reason = data.reason.strip()
     item.reviewed_at = datetime.now(timezone.utc)
-    audit(db, user, f"payment_exception.{item.status}", "exception", str(item.id), {})
+
+    audit(
+        db,
+        user,
+        f"payment_exception.{item.status}",
+        "exception",
+        str(item.id),
+        {
+            "reason": item.decision_reason,
+            "transaction_id": item.transaction_id,
+            "requester_id": item.requester_id,
+        },
+      )
+
     db.commit()
+    
     return {
         "exception": exception_dict(item),
         "settlement": transaction_dict(settlement) if settlement else None,
@@ -1962,6 +2394,10 @@ def reset_user_password(
 def list_audit(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("finance", "org_admin", "super_admin")),
+    format: str = Query(default="json"),
+    from_date: str | None = Query(default=None, alias="from"),
+    to_date: str | None = Query(default=None, alias="to"),
+    action: str | None = Query(default=None),
 ):
     statement = select(AuditEvent).order_by(AuditEvent.id.desc()).limit(200)
     if user.role != "super_admin":
@@ -1977,7 +2413,7 @@ def list_audit(
         org.id: org.name
         for org in db.scalars(select(Organization).where(Organization.id.in_(org_ids))).all()
     } if org_ids else {}
-    return [
+    records = [
         {
             "id": row.id,
             "action": row.action,
@@ -1989,6 +2425,15 @@ def list_audit(
         }
         for row in rows
     ]
+    if action:
+        records = [row for row in records if action.lower() in str(row["action"]).lower()]
+    if from_date:
+        records = [row for row in records if str(row["created_at"]) >= from_date]
+    if to_date:
+        records = [row for row in records if str(row["created_at"]) <= f"{to_date}T23:59:59"]
+    if format == "csv":
+        return csv_response(records, "audit-log.csv")
+    return records
 
 
 @app.patch("/api/merchants/{merchant_id}")
@@ -2349,3 +2794,405 @@ def update_subscription(
     audit(db, user, "organization.subscription_updated", "organization", str(org.id), data.model_dump())
     db.commit()
     return {"id": org.id, "name": org.name, "plan": org.plan, "status": org.status}
+
+
+# ============================================================================
+# Finance services — company payments / recharge centre
+# ============================================================================
+
+
+def _finance_service_or_404(db: Session, org_id: int, service_ref: str):
+    from app.finance_services import resolve_service
+
+    service = resolve_service(db, org_id, service_ref)
+    if service is None:
+        raise HTTPException(status_code=404, detail="Finance service was not found.")
+    return service
+
+
+@app.get("/api/finance/services")
+def list_finance_services(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("org_admin", "finance")),
+):
+    from app.finance_services import list_services, serialize_service
+
+    org_id = organization_id(user)
+    return {"services": [serialize_service(service) for service in list_services(db, org_id)]}
+
+
+@app.patch("/api/finance/services/{service_ref}")
+def update_finance_service(
+    service_ref: str,
+    data: FinanceServiceUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("org_admin", "finance")),
+):
+    """Organization Admin enables a service; Finance configures/pays it.
+
+    The backend re-checks the role for every field so the frontend switch is
+    never the source of truth.
+    """
+    from app.finance_services import serialize_service
+    from app.models import utcnow
+
+    org_id = organization_id(user)
+    service = _finance_service_or_404(db, org_id, service_ref)
+    values = data.model_dump(exclude_unset=True)
+    if not values:
+        raise HTTPException(status_code=422, detail="No changes were provided.")
+
+    if user.role == "org_admin":
+        if set(values) - {"enabled"}:
+            raise HTTPException(
+                status_code=403,
+                detail="Organization Admin can only enable or disable a service. Finance configures the details.",
+            )
+        service.enabled = bool(values.get("enabled"))
+        if not service.enabled:
+            service.autopay_enabled = False
+        audit(
+            db,
+            user,
+            "finance.service_toggled",
+            "finance_service",
+            str(service.id),
+            {"service_key": service.service_key, "enabled": service.enabled},
+        )
+        service.updated_at = utcnow()
+        db.commit()
+        return serialize_service(service)
+
+    if "enabled" in values:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the Organization Admin can enable or disable a company payment service.",
+        )
+    if not service.enabled:
+        raise HTTPException(
+            status_code=409,
+            detail="Ask the Organization Admin to enable this service before configuring it.",
+        )
+    if service.service_key == "corporate_budget" and (
+        "autopay_enabled" in values or "reminder_enabled" in values
+    ):
+        raise HTTPException(status_code=422, detail="Corporate Budget is not a payable service.")
+
+    if "autopay_enabled" in values:
+        service.autopay_enabled = bool(values["autopay_enabled"])
+        if service.autopay_enabled:
+            service.reminder_enabled = False
+        elif "reminder_enabled" not in values:
+            # Turning AutoPay off falls back to reminders instead of silence.
+            service.reminder_enabled = True
+    if "reminder_enabled" in values:
+        service.reminder_enabled = bool(values["reminder_enabled"])
+        if service.reminder_enabled:
+            service.autopay_enabled = False
+    if "amount" in values:
+        amount = values["amount"]
+        if amount is None:
+            # Clearing the amount explicitly means the service is no longer configured.
+            service.amount = None
+            service.configured = False
+        else:
+            if Decimal(amount) <= 0:
+                raise HTTPException(status_code=422, detail="Enter an amount greater than 0.")
+            service.amount = Decimal(amount).quantize(Decimal("0.01"))
+            service.configured = True
+    if "billing_cycle" in values:
+        service.billing_cycle = values["billing_cycle"]
+    if "next_due_date" in values:
+        service.next_due_date = values["next_due_date"]
+    if "provider_name" in values:
+        service.provider_name = values["provider_name"]
+    if "account_reference" in values:
+        service.account_reference = values["account_reference"]
+    if (
+        service.amount is not None
+        and service.billing_cycle is not None
+        and service.next_due_date is not None
+    ):
+        service.configured = True
+
+    service.updated_at = utcnow()
+    audit(
+        db,
+        user,
+        "finance.service_updated",
+        "finance_service",
+        str(service.id),
+        {"service_key": service.service_key, "fields": sorted(values)},
+    )
+    db.commit()
+    return serialize_service(service)
+
+
+@app.post("/api/finance/services/{service_ref}/pay")
+def pay_finance_service(
+    service_ref: str,
+    data: FinanceServicePayInput | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("finance")),
+):
+    from app.finance_services import pay_service, serialize_payment
+
+    org_id = organization_id(user)
+    service = _finance_service_or_404(db, org_id, service_ref)
+    try:
+        payment = pay_service(
+            db,
+            user,
+            service,
+            payment_source=(data.payment_source if data else "company_wallet"),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    db.commit()
+    return serialize_payment(payment, service)
+
+
+@app.post("/api/finance/services/{service_ref}/bill")
+@app.post("/api/finance/bills/{service_ref}/fetch")
+def fetch_finance_bill(
+    service_ref: str,
+    data: FinanceBillFetchInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("finance")),
+):
+    from app.finance_services import fetch_bill, serialize_service
+
+    org_id = organization_id(user)
+    service = _finance_service_or_404(db, org_id, service_ref)
+    try:
+        service = fetch_bill(
+            db,
+            user,
+            service,
+            provider_name=data.provider_name,
+            account_reference=data.account_reference,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    db.commit()
+    return serialize_service(service)
+
+
+@app.get("/api/finance/payments")
+def list_finance_payments(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("org_admin", "finance")),
+):
+    from app.finance_services import list_payments
+
+    return {"payments": list_payments(db, organization_id(user))}
+
+
+@app.get("/api/finance/reminders")
+def list_finance_reminders(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("org_admin", "finance")),
+):
+    from app.finance_services import list_reminders
+
+    return {"reminders": list_reminders(db, organization_id(user))}
+
+
+@app.get("/api/finance/budget")
+def get_corporate_budget(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("org_admin", "finance")),
+):
+    from app.finance_services import get_budget, serialize_budget
+
+    return serialize_budget(get_budget(db, organization_id(user)))
+
+
+@app.patch("/api/finance/budget")
+def update_corporate_budget(
+    data: CorporateBudgetInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("org_admin", "finance")),
+):
+    from app.finance_services import get_budget, serialize_budget
+    from app.models import utcnow
+
+    budget = get_budget(db, organization_id(user))
+    budget.annual_budget = data.annual_budget.quantize(Decimal("0.01"))
+    budget.monthly_budget = data.monthly_budget.quantize(Decimal("0.01"))
+    budget.updated_at = utcnow()
+    audit(
+        db,
+        user,
+        "finance.budget_updated",
+        "corporate_budget",
+        str(budget.id),
+        {
+            "annual_budget": format(budget.annual_budget, ".2f"),
+            "monthly_budget": format(budget.monthly_budget, ".2f"),
+        },
+    )
+    db.commit()
+    return serialize_budget(budget)
+
+
+@app.get("/api/finance/subscriptions")
+def list_software_subscriptions(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("org_admin", "finance")),
+):
+    from app.finance_services import list_subscriptions
+
+    return {"subscriptions": list_subscriptions(db, organization_id(user))}
+
+
+def _require_software_service(db: Session, org_id: int):
+    from app.finance_services import resolve_service
+
+    service = resolve_service(db, org_id, "software_subscriptions")
+    if service is None or not service.enabled:
+        raise HTTPException(
+            status_code=409,
+            detail="Ask the Organization Admin to enable Software Subscriptions first.",
+        )
+    return service
+
+
+@app.post("/api/finance/subscriptions")
+def create_software_subscription(
+    data: SoftwareSubscriptionInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("finance")),
+):
+    from app.finance_services import serialize_subscription
+    from app.models import utcnow
+
+    org_id = organization_id(user)
+    _require_software_service(db, org_id)
+    now = datetime.now(timezone.utc)
+    subscription = FinanceSoftwareSubscription(
+        organization_id=org_id,
+        provider_name=data.provider_name.strip(),
+        plan_name=(data.plan_name or "").strip() or None,
+        seats=data.seats,
+        amount=data.amount.quantize(Decimal("0.01")),
+        billing_cycle=data.billing_cycle,
+        next_due_date=data.next_due_date or (now + timedelta(days=30)),
+        autopay_enabled=data.autopay_enabled,
+        reminder_enabled=False if data.autopay_enabled else data.reminder_enabled,
+        account_reference=(data.account_reference or "").strip() or None,
+        status="active",
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(subscription)
+    db.flush()
+    audit(
+        db,
+        user,
+        "finance.subscription_added",
+        "software_subscription",
+        str(subscription.id),
+        {
+            "provider": subscription.provider_name,
+            "amount": format(subscription.amount, ".2f"),
+        },
+    )
+    db.commit()
+    return serialize_subscription(subscription)
+
+
+@app.patch("/api/finance/subscriptions/{subscription_id}")
+def update_software_subscription(
+    subscription_id: int,
+    data: SoftwareSubscriptionUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("finance")),
+):
+    from app.finance_services import serialize_subscription
+    from app.models import utcnow
+
+    org_id = organization_id(user)
+    subscription = db.get(FinanceSoftwareSubscription, subscription_id)
+    if subscription is None or subscription.organization_id != org_id:
+        raise HTTPException(status_code=404, detail="Subscription was not found.")
+    values = data.model_dump(exclude_unset=True)
+    if not values:
+        raise HTTPException(status_code=422, detail="No changes were provided.")
+    if "amount" in values and values["amount"] is not None:
+        subscription.amount = Decimal(values["amount"]).quantize(Decimal("0.01"))
+    for field in (
+        "provider_name",
+        "plan_name",
+        "seats",
+        "billing_cycle",
+        "next_due_date",
+        "account_reference",
+        "status",
+    ):
+        if field in values:
+            value = values[field]
+            if isinstance(value, str):
+                value = value.strip() or None
+            setattr(subscription, field, value)
+    if "autopay_enabled" in values:
+        subscription.autopay_enabled = bool(values["autopay_enabled"])
+        if subscription.autopay_enabled:
+            subscription.reminder_enabled = False
+        elif "reminder_enabled" not in values:
+            # Turning AutoPay off falls back to reminders instead of silence.
+            subscription.reminder_enabled = True
+    if "reminder_enabled" in values:
+        subscription.reminder_enabled = bool(values["reminder_enabled"])
+        if subscription.reminder_enabled:
+            subscription.autopay_enabled = False
+    subscription.updated_at = utcnow()
+    audit(
+        db,
+        user,
+        "finance.subscription_updated",
+        "software_subscription",
+        str(subscription.id),
+        {"fields": sorted(values)},
+    )
+    db.commit()
+    return serialize_subscription(subscription)
+
+
+@app.post("/api/finance/subscriptions/{subscription_id}/pay")
+def pay_software_subscription(
+    subscription_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("finance")),
+):
+    from app.finance_services import pay_subscription, serialize_payment, resolve_service
+
+    org_id = organization_id(user)
+    subscription = db.get(FinanceSoftwareSubscription, subscription_id)
+    if subscription is None or subscription.organization_id != org_id:
+        raise HTTPException(status_code=404, detail="Subscription was not found.")
+    if not subscription.next_due_date:
+        now = datetime.now(timezone.utc)
+        subscription.next_due_date = now
+    try:
+        payment = pay_subscription(db, user, subscription)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    db.commit()
+    service = resolve_service(db, org_id, "software_subscriptions")
+    return serialize_payment(payment, service)
+
+
+@app.post("/api/finance/autopay/run")
+def run_finance_autopay(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("finance")),
+):
+    from app.finance_services import process_due_finance_services, refresh_due_bills
+
+    org_id = organization_id(user)
+    refresh_due_bills(db, org_id, user)
+    paid = process_due_finance_services(db, org_id, user.id)
+    audit(db, user, "finance.autopay_run", "finance_services", str(org_id), {"paid": len(paid)})
+    db.commit()
+    return {"paid_count": len(paid), "payment_ids": paid}

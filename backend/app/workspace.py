@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.insurance import workspace_insurance
 from app.ledger import verify_ledger
+from app.finance_services import finance_services_summary, finance_workspace
 from app.models import (
     AuditEvent,
     Invoice,
@@ -72,17 +73,82 @@ def _merchants(db: Session, org_id: int) -> list[dict]:
     ]
 
 
+# def _policies(db: Session, org_id: int) -> list[dict]:
+#     people = {person.id: person.full_name for person in db.scalars(select(User).where(User.organization_id == org_id)).all()}
+#     rows = []
+#     for policy in db.scalars(select(Policy).where(Policy.organization_id == org_id).order_by(Policy.id.desc())).all():
+#         config = policy.config or {}
+#         rows.append({
+#             "id": policy.id,
+#             "name": policy.name,
+#             "status": policy.status,
+
+#             # "finance_review_reason": config.get("finance_review_reason"),
+#             # "finance_reviewed_at": config.get("finance_reviewed_at"),
+
+#             "beneficiary_id": config.get("beneficiary_id"),
+#             "beneficiary": people.get(config.get("beneficiary_id"), "—"),
+#             "budget": _money(config.get("budget")),
+#             "budget_remaining": _money(config.get("budget_remaining")),
+#             "max_transaction": _money(config.get("max_transaction")),
+#             "merchant_ids": config.get("merchant_ids") or [],
+#             "allowed_mcc": config.get("allowed_mcc") or [],
+#             "valid_from": config.get("valid_from"),
+#             "valid_until": config.get("valid_until"),
+#             "milestone_required": bool(config.get("milestone_required")),
+
+#             "finance_review_reason": config.get("finance_review_reason"),
+#             "finance_reviewed_at": config.get("finance_reviewed_at"),
+            
+#              # --- added for Budgets & policies screen ---
+#             "beneficiary_ids": config.get("beneficiary_ids")
+#                 or ([config["beneficiary_id"]] if config.get("beneficiary_id") else []),
+#             "blocked_merchant_ids": config.get("blocked_merchant_ids") or [],
+#             "total_per_employee_cap": _money(config.get("total_per_employee_cap") or config.get("budget")),
+#             "timezone": config.get("timezone") or "Asia/Kolkata",
+#             "weekly_window": config.get("weekly_window"),
+#             # "auto_return_on_expiry": bool(config.get("auto_return_on_expiry",
+#             "total_per_employee_cap": _money(config.get("total_per_employee_cap") or config.get("budget")),
+#             "timezone": config.get("timezone") or "Asia/Kolkata",
+#             "weekly_window": config.get("weekly_window"),
+#             "auto_return_on_expiry": bool(config.get("auto_return_on_expiry", False)),
+#         })
+#         })
+#     return rows
+
+
 def _policies(db: Session, org_id: int) -> list[dict]:
-    people = {person.id: person.full_name for person in db.scalars(select(User).where(User.organization_id == org_id)).all()}
+    people = {
+        person.id: person.full_name
+        for person in db.scalars(
+            select(User).where(User.organization_id == org_id)
+        ).all()
+    }
+
     rows = []
-    for policy in db.scalars(select(Policy).where(Policy.organization_id == org_id).order_by(Policy.id.desc())).all():
+
+    for policy in db.scalars(
+        select(Policy)
+        .where(Policy.organization_id == org_id)
+        .order_by(Policy.id.desc())
+    ).all():
+
         config = policy.config or {}
+
         rows.append({
             "id": policy.id,
             "name": policy.name,
             "status": policy.status,
+
+            # Finance review details
+            "finance_review_reason": config.get("finance_review_reason"),
+            "finance_reviewed_at": config.get("finance_reviewed_at"),
+
+            # Basic policy details
             "beneficiary_id": config.get("beneficiary_id"),
-            "beneficiary": people.get(config.get("beneficiary_id"), "—"),
+            "beneficiary": people.get(
+                config.get("beneficiary_id"), "—"
+            ),
             "budget": _money(config.get("budget")),
             "budget_remaining": _money(config.get("budget_remaining")),
             "max_transaction": _money(config.get("max_transaction")),
@@ -90,8 +156,29 @@ def _policies(db: Session, org_id: int) -> list[dict]:
             "allowed_mcc": config.get("allowed_mcc") or [],
             "valid_from": config.get("valid_from"),
             "valid_until": config.get("valid_until"),
-            "milestone_required": bool(config.get("milestone_required")),
+            "milestone_required": bool(
+                config.get("milestone_required")
+            ),
+
+            # Budgets & Policies screen
+            "beneficiary_ids": config.get("beneficiary_ids")
+                or (
+                    [config["beneficiary_id"]]
+                    if config.get("beneficiary_id")
+                    else []
+                ),
+            "blocked_merchant_ids": config.get("blocked_merchant_ids") or [],
+            "total_per_employee_cap": _money(
+                config.get("total_per_employee_cap")
+                or config.get("budget")
+            ),
+            "timezone": config.get("timezone") or "Asia/Kolkata",
+            "weekly_window": config.get("weekly_window"),
+            "auto_return_on_expiry": bool(
+                config.get("auto_return_on_expiry", False)
+            ),
         })
+
     return rows
 
 
@@ -362,6 +449,7 @@ def workspace_for(db: Session, user: User) -> dict:
             "ledger_valid": bool(check.get("valid")),
             "ledger_checked": check.get("checked", 0),
             "insurance": workspace_insurance(db, org_id, user),
+            **finance_services_summary(db, org_id),
         }
     if user.role == "finance":
         return {
@@ -376,5 +464,6 @@ def workspace_for(db: Session, user: User) -> dict:
             "invoices": _invoices(db, org_id),
             "transactions": _transactions(db, org_id),
             "insurance": workspace_insurance(db, org_id, user),
+            **finance_workspace(db, org_id, user),
         }
     return base

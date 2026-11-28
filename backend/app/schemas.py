@@ -24,6 +24,8 @@ class LoginOutput(BaseModel):
     delivery_mode: str | None = None
     manual_key: str | None = None
     qr_svg: str | None = None
+    # Populated only when ERUPEE_TESTING is enabled, for automated tests.
+    demo_code: str | None = None
 
 
 class MfaInput(BaseModel):
@@ -39,6 +41,21 @@ class MfaResendOutput(BaseModel):
     ok: bool = True
     email_hint: str | None = None
     delivery_mode: str | None = None
+
+
+class PasswordResetRequestInput(BaseModel):
+    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class PasswordResetConfirmInput(BaseModel):
+    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    code: str = Field(pattern=r"^\d{6}$")
+    password: str = Field(min_length=12, max_length=128)
+
+
+class GenericMessageOutput(BaseModel):
+    ok: bool = True
+    message: str
 
 
 class UserOutput(BaseModel):
@@ -142,10 +159,13 @@ class ExceptionInput(BaseModel):
     justification: str = Field(min_length=8, max_length=1000)
 
 
+# class ExceptionDecision(BaseModel):
+#     approved: bool
+#     reason: str = Field(min_length=3, max_length=1000)
+
 class ExceptionDecision(BaseModel):
     approved: bool
-    reason: str = Field(min_length=3, max_length=1000)
-
+    reason: str = Field(min_length=5, max_length=500)
 
 class MerchantInput(BaseModel):
     merchant_code: str = Field(min_length=1, max_length=80)
@@ -217,6 +237,9 @@ class PolicyWeeklyWindowInput(BaseModel):
     start: str = Field(default="00:00", pattern=r"^\d{2}:\d{2}$")
     end: str = Field(default="23:59", pattern=r"^\d{2}:\d{2}$")
 
+class PolicyApprovalDecision(BaseModel):
+    approved: bool
+    reason: str | None = Field(default=None, max_length=500)
 
 class PolicyInput(BaseModel):
     name: str = Field(min_length=2, max_length=160)
@@ -299,3 +322,147 @@ class ClaimSupportInput(BaseModel):
 class ClaimSupportDecision(BaseModel):
     status: str = Field(pattern=r"^(submitted|under_review|resolved|rejected)$")
     admin_notes: str | None = Field(default=None, max_length=2000)
+
+
+BILLING_CYCLE_PATTERN = r"^(monthly|quarterly|yearly|one_time)$"
+
+
+class FinanceServiceUpdate(BaseModel):
+    """Organization Admin toggles `enabled`; Finance configures the rest."""
+
+    enabled: bool | None = None
+    autopay_enabled: bool | None = None
+    reminder_enabled: bool | None = None
+    amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+    billing_cycle: str | None = Field(default=None, pattern=BILLING_CYCLE_PATTERN)
+    next_due_date: datetime | None = None
+    provider_name: str | None = Field(default=None, max_length=150)
+    account_reference: str | None = Field(default=None, max_length=255)
+
+
+class FinanceServicePayInput(BaseModel):
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=2)
+    payment_source: str = Field(default="company_wallet", max_length=50)
+
+
+class FinanceBillFetchInput(BaseModel):
+    provider_name: str | None = Field(default=None, max_length=150)
+    account_reference: str | None = Field(default=None, max_length=255)
+
+
+class CorporateBudgetInput(BaseModel):
+    annual_budget: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    monthly_budget: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+
+
+class SoftwareSubscriptionInput(BaseModel):
+    provider_name: str = Field(min_length=1, max_length=150)
+    plan_name: str | None = Field(default=None, max_length=150)
+    seats: int = Field(default=1, ge=1, le=100000)
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    billing_cycle: str = Field(default="monthly", pattern=BILLING_CYCLE_PATTERN)
+    next_due_date: datetime | None = None
+    autopay_enabled: bool = False
+    reminder_enabled: bool = True
+    account_reference: str | None = Field(default=None, max_length=255)
+
+
+class SoftwareSubscriptionUpdate(BaseModel):
+    provider_name: str | None = Field(default=None, min_length=1, max_length=150)
+    plan_name: str | None = Field(default=None, max_length=150)
+    seats: int | None = Field(default=None, ge=1, le=100000)
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=2)
+    billing_cycle: str | None = Field(default=None, pattern=BILLING_CYCLE_PATTERN)
+    next_due_date: datetime | None = None
+    autopay_enabled: bool | None = None
+    reminder_enabled: bool | None = None
+    account_reference: str | None = Field(default=None, max_length=255)
+    status: str | None = Field(default=None, pattern=r"^(active|paused)$")
+
+
+class SuperAdminMetricsOutput(BaseModel):
+    totalOrganizations: int = 0
+    activeOrganizations: int = 0
+    pendingApprovals: int = 0
+    suspendedOrganizations: int = 0
+    activeSubscriptions: int = 0
+    expiredSubscriptions: int = 0
+    totalRegisteredUsers: int = 0
+    pendingUserApprovals: int = 0
+    totalTransactions: int = 0
+    platformActivityScore: int = 100
+
+
+class SuperAdminChartsOutput(BaseModel):
+    onboardingTrends: list[dict] = Field(default_factory=list)
+    activeVsSuspended: dict = Field(default_factory=dict)
+    planDistribution: list[dict] = Field(default_factory=list)
+    expiryTrends: list[dict] = Field(default_factory=list)
+    organizationActivity: list[dict] = Field(default_factory=list)
+    transactionTrends: list[dict] = Field(default_factory=list)
+
+
+class SuperAdminActivityOutput(BaseModel):
+    id: str
+    action: str
+    title: str
+    description: str
+    time: str
+    companyName: str
+    icon: str = "⚡"
+    color: str = "#5b6cf0"
+
+
+class SuperAdminDashboardStatsOutput(BaseModel):
+    metrics: SuperAdminMetricsOutput
+    charts: SuperAdminChartsOutput
+    recentActivities: list[SuperAdminActivityOutput] = Field(default_factory=list)
+    pendingOnboarding: list[dict] = Field(default_factory=list)
+    subscriptionsNearingExpiry: list[dict] = Field(default_factory=list)
+
+
+class PlatformCompanyOutput(BaseModel):
+    id: str
+    name: str
+    createdAt: str
+    userCount: int = 0
+    totalPaymentsPaise: int = 0
+    status: str = "active"
+
+
+class PlatformActivityOutput(BaseModel):
+    id: str
+    title: str
+    description: str
+    time: str
+    icon: str = "⚡"
+    color: str = "#5b6cf0"
+
+
+class PlatformSpendingCategoryOutput(BaseModel):
+    name: str
+    percentage: int = 0
+    color: str = "#5b6cf0"
+
+
+class PlatformMonthlyDataOutput(BaseModel):
+    month: str
+    funds: int = 0
+    expenses: int = 0
+
+
+class PlatformStatsOutput(BaseModel):
+    totalCompanies: int = 0
+    activeCompanies: int = 0
+    suspendedCompanies: int = 0
+    inactiveCompanies: int = 0
+    totalUsers: int = 0
+    totalTransactions: int = 0
+    totalFundsPaise: int = 0
+    totalExpensesPaise: int = 0
+    successRate: int = 100
+    failedRate: int = 0
+    companies: list[PlatformCompanyOutput] = Field(default_factory=list)
+    recentActivities: list[PlatformActivityOutput] = Field(default_factory=list)
+    spendingCategories: list[PlatformSpendingCategoryOutput] = Field(default_factory=list)
+    monthlyData: list[PlatformMonthlyDataOutput] = Field(default_factory=list)

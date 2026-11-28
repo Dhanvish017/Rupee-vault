@@ -7,6 +7,8 @@ os.environ.setdefault("DATABASE_URL", "sqlite:///./test-placeholder.db")
 # App startup rejects SQLite unless this escape hatch is set (pytest only).
 os.environ.setdefault("ERUPEE_ALLOW_SQLITE", "1")
 os.environ.setdefault("SIGNING_KEY_PATH", str(Path(".test-signing-key.pem").resolve()))
+# Keep tests off the network: email verification codes are captured in memory.
+os.environ.setdefault("ERUPEE_TESTING", "1")
 
 import pytest
 from fastapi.testclient import TestClient
