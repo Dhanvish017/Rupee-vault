@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="Retail store">
+  <rect width="320" height="180" fill="#eef4ff"/>
+  <rect x="0" y="150" width="320" height="30" fill="#c9d6f2"/>
+  <rect x="60" y="60" width="200" height="92" rx="4" fill="#ffffff" stroke="#0f2463" stroke-width="4"/>
+  <g>
+    <path d="M52 40 L268 40 L276 70 L44 70 Z" fill="#0f2463"/>
+    <g fill="#ffd36b"><path d="M70 40 L96 40 L92 70 L60 70 Z"/><path d="M122 40 L148 40 L146 70 L114 70 Z"/><path d="M174 40 L200 40 L204 70 L172 70 Z"/><path d="M226 40 L252 40 L260 70 L228 70 Z"/></g>
+  </g>
+  <rect x="78" y="86" width="70" height="46" rx="3" fill="#cfe0ff"/>
+  <rect x="174" y="86" width="64" height="66" rx="3" fill="#3d5bb8"/>
+  <circle cx="228" cy="120" r="3" fill="#ffd36b"/>
+  <g fill="#1d3a8f"><rect x="88" y="108" width="14" height="24"/><rect x="106" y="100" width="14" height="32"/><rect x="124" y="114" width="14" height="18"/></g>
+</svg>

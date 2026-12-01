@@ -1,6 +1,21 @@
 {
+  "name": "project-erupee-poc",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node backend-node/server.js",
+    "start:backend": "node backend-node/server.js",
+    "dev:backend": "node backend-node/server.js",
+    "start:frontend": "cd frontend && npm run dev",
+    "dev": "node backend-node/server.js"
+  },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
-    "@supabase/supabase-js": "^2.109.0"
+    "@supabase/supabase-js": "^2.109.0",
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^12.11.1",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3"
   }
 }

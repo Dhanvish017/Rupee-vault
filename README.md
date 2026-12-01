@@ -6,12 +6,21 @@ A local, fully simulated demonstration of **purpose-bound money**: corporate fun
 
 ## Quick start (Windows)
 
-Requirements: [Python 3.11+](https://www.python.org/downloads/), [Node.js 20+](https://nodejs.org/), and [PostgreSQL 16+](https://www.postgresql.org/download/windows/) (or Docker). The app database is **PostgreSQL only** (`project_eru`).
+Requirements: [Node.js 20+](https://nodejs.org/). The database is self-contained **SQLite** (`database/erupee_sqlite.db`).
 
 Double-click **`start.cmd`**, or from PowerShell in this folder:
 
 ```powershell
 .\start.ps1
+```
+
+Or run via npm:
+```bash
+# Terminal 1: Start Node.js API (http://localhost:8000)
+npm run start:backend
+
+# Terminal 2: Start Frontend UI (http://localhost:5173)
+npm run start:frontend
 ```
 
 The script creates `.env`, installs dependencies, migrates and seeds the database, starts the API and UI in two windows, and opens `http://localhost:5173`. Re-running it is safe.

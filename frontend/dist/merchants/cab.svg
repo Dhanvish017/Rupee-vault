@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="Cab">
+  <rect width="320" height="180" fill="#eef4ff"/>
+  <g fill="#c9d6f2"><rect x="20" y="30" width="40" height="100"/><rect x="66" y="50" width="34" height="80"/><rect x="230" y="40" width="36" height="90"/><rect x="272" y="60" width="30" height="70"/></g>
+  <rect x="0" y="130" width="320" height="50" fill="#4a5568"/>
+  <g fill="#ffffff"><rect x="20" y="154" width="36" height="4"/><rect x="96" y="154" width="36" height="4"/><rect x="172" y="154" width="36" height="4"/><rect x="248" y="154" width="36" height="4"/></g>
+  <path d="M70 128 L86 96 Q92 86 104 86 L208 86 Q220 86 228 96 L248 128 Z" fill="#ffc533"/>
+  <rect x="58" y="112" width="204" height="30" rx="10" fill="#ffc533"/>
+  <path d="M100 96 L196 96 L210 120 L90 120 Z" fill="#cfe0ff"/>
+  <rect x="148" y="96" width="4" height="24" fill="#ffc533"/>
+  <rect x="132" y="74" width="48" height="14" rx="3" fill="#0f2463"/>
+  <text x="156" y="85" text-anchor="middle" font-family="Segoe UI, Arial" font-size="10" font-weight="700" fill="#ffd36b">TAXI</text>
+  <g fill="#1a202c"><circle cx="100" cy="144" r="15"/><circle cx="220" cy="144" r="15"/></g>
+  <g fill="#a0aec0"><circle cx="100" cy="144" r="6"/><circle cx="220" cy="144" r="6"/></g>
+  <rect x="246" y="118" width="14" height="8" rx="2" fill="#fff6d6"/>
+</svg>

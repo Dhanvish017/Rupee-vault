@@ -241,7 +241,7 @@ export default function App() {
     return () => window.removeEventListener("eruppee:nav", h);
   }, []);
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.role === "superadmin" || user.role === "vendor" || user.isPlatformAdmin) return;
     const refresh = () => {
       void refreshCompanyData()
         .then((profile) => {
@@ -252,7 +252,7 @@ export default function App() {
     };
     const timer = window.setInterval(refresh, 15000);
     return () => window.clearInterval(timer);
-  }, [user?.id]);
+  }, [user?.id, user?.role, user?.isPlatformAdmin]);
   const backHome = () => setScreen("home");
   const exitCategory = () => setScreen(categoryReturnScreen);
   const userName = nameFromEmail(email);
