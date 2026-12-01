@@ -40,6 +40,7 @@ app.get('/api/health', (req, res) => {
 // Mount modular routers
 const authRouter = require('./routes/auth');
 const superadminRouter = require('./routes/superadmin');
+const adminRouter = require('./routes/admin');
 const companyRouter = require('./routes/company');
 const orgRouter = require('./routes/organization');
 const employeeRouter = require('./routes/employee');
@@ -50,6 +51,7 @@ app.use('/api/superadmin', superadminRouter);
 app.use('/api/company', companyRouter);
 app.use('/api/organization', orgRouter);
 app.use('/api/employee', employeeRouter);
+app.use('/api', adminRouter);
 app.use('/api', paymentsRouter);
 
 // Fallback error handler

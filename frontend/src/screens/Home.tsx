@@ -1,6 +1,6 @@
 import StatusBar from "../components/StatusBar";
 import BottomNav, { type NavId } from "../components/BottomNav";
-import { CATEGORIES, HOME_VISIBLE_COUNT } from "../data/categories";
+import { CATEGORIES, HOME_VISIBLE_COUNT, type Category } from "../data/categories";
 import { spentInMonth, useLedger } from "../lib/ledger";
 import { refreshGateway, useGateway } from "../lib/gateway";
 import { goTo } from "../lib/nav";
@@ -35,8 +35,8 @@ interface HomeProps {
   userName: string;
   initials: string;
   company: string;
+  categories?: Category[];
   onGoToOrgAdmin?: () => void;
-  onGoToVendorPortal?: () => void;
 }
 
 export default function Home({
@@ -49,10 +49,10 @@ export default function Home({
   userName,
   initials,
   company,
+  categories = CATEGORIES,
   onGoToOrgAdmin,
-  onGoToVendorPortal,
 }: HomeProps) {
-  const visibleActions = CATEGORIES.slice(0, HOME_VISIBLE_COUNT);
+  const visibleActions = categories.slice(0, HOME_VISIBLE_COUNT);
   const { cfg, loading, error } = useGateway();
 
   // everything below comes from real payments - nothing is pre-filled
@@ -130,28 +130,6 @@ export default function Home({
               }}
             >
               <span>🏢</span> Org Admin Portal
-            </button>
-          )}
-          {onGoToVendorPortal && (
-            <button
-              type="button"
-              onClick={onGoToVendorPortal}
-              style={{
-                background: "rgba(255, 255, 255, 0.22)",
-                color: "#ffffff",
-                border: "1px solid rgba(255, 255, 255, 0.4)",
-                padding: "6px 14px",
-                borderRadius: 20,
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                backdropFilter: "blur(4px)",
-              }}
-            >
-              <span>🧾</span> Vendor &amp; escrow portal
             </button>
           )}
         </div>

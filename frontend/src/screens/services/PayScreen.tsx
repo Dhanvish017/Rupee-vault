@@ -14,13 +14,27 @@ interface Props {
   onDone: (record: PaymentRecord, duplicate: boolean) => void;
 }
 
-const WAYS = ["UPI", "Cards", "Net banking", "Wallets"];
+type PaymentWay = {
+  id: "upi" | "card" | "netbanking" | "wallet" | "erupee";
+  label: string;
+  gateway: "razorpay" | "erupee";
+  enabled: boolean;
+};
 
-/** One payment screen for every service. Money is always collected through Razorpay Checkout. */
+const WAYS: PaymentWay[] = [
+  { id: "upi", label: "UPI", gateway: "razorpay", enabled: true },
+  { id: "card", label: "Cards", gateway: "razorpay", enabled: true },
+  { id: "netbanking", label: "Net banking", gateway: "razorpay", enabled: true },
+  { id: "wallet", label: "Wallets", gateway: "razorpay", enabled: true },
+  { id: "erupee", label: "eRupee", gateway: "erupee", enabled: false },
+];
+
+/** One payment screen for every service. Currently powered by Razorpay Checkout; other gateways coming soon. */
 export default function PayScreen({ request: r, onBack, onDone }: Props) {
   const { cfg, loading, error } = useGateway();
   const [rules, setRules] = useState<ApprovalRules | null>(null);
   const [rulesError, setRulesError] = useState<string | null>(null);
+  const [selectedWay, setSelectedWay] = useState<"upi" | "card" | "netbanking" | "wallet">("upi");
   useEffect(() => {
     void fetchApprovalRules()
       .then(setRules)
@@ -36,7 +50,7 @@ export default function PayScreen({ request: r, onBack, onDone }: Props) {
   const pay = async () => {
     setMsg(null);
     setPhase("processing");
-    const res = await submitPayment(r);
+    const res = await submitPayment(r, selectedWay);
     setPhase("idle");
     if (res.record) onDone(res.record, res.duplicate);
     else if (res.dismissed) setMsg("Payment window closed - you have not been charged.");
@@ -90,7 +104,61 @@ export default function PayScreen({ request: r, onBack, onDone }: Props) {
             </span>
             {ready && <span className={`pill ${cfg?.mode === "live" ? "pill--success" : "pill--waiting_approval"}`}>{cfg?.mode === "live" ? "Live" : "Test mode"}</span>}
           </div>
-          <ul className="chips">{WAYS.map((w) => <li key={w}>{w}</li>)}</ul>
+          <div
+            role="group"
+            aria-label="Payment methods"
+            style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}
+          >
+            {WAYS.map((w) => {
+              const isSelected = w.enabled && selectedWay === w.id;
+              return (
+                <button
+                  key={w.id}
+                  type="button"
+                  disabled={!w.enabled}
+                  onClick={() => {
+                    if (w.enabled && w.id !== "erupee") {
+                      setSelectedWay(w.id);
+                    }
+                  }}
+                  title={w.enabled ? `Pay via Razorpay (${w.label})` : "eRupee gateway will be enabled soon"}
+                  style={{
+                    border: isSelected ? "1.5px solid #4f46e5" : "1px solid #c7d2fe",
+                    background: !w.enabled ? "#f1f5f9" : isSelected ? "#4f46e5" : "#eef2ff",
+                    color: !w.enabled ? "#64748b" : isSelected ? "#ffffff" : "#4338ca",
+                    padding: "8px 14px",
+                    borderRadius: 999,
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: w.enabled ? "pointer" : "not-allowed",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    opacity: w.enabled ? 1 : 0.78,
+                  }}
+                >
+                  <span>{w.label}</span>
+                  {!w.enabled && (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        background: "#e2e8f0",
+                        color: "#475569",
+                        padding: "1px 6px",
+                        borderRadius: 999,
+                      }}
+                    >
+                      Coming soon
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <p style={{ margin: "10px 0 0", fontSize: 11.5, color: "#64748b" }}>
+            Razorpay is active for UPI, Cards, Net banking &amp; Wallets. eRupee and other gateways will be enabled soon.
+          </p>
           {!ready && !loading && (
             <div className="callout callout--warn">
               <span>

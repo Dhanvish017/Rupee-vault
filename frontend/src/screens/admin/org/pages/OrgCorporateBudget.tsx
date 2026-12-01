@@ -3,8 +3,6 @@ import {
   fetchOrgPolicies,
   createOrgPolicy,
   fetchOrgPolicyTimeline,
-  approveOrgPolicy,
-  rejectOrgPolicy,
   fetchOrgEmployees,
   fetchOrgMerchantCodes,
   fetchOrgWallet,
@@ -25,6 +23,7 @@ type TabStatus =
   | "PENDING_FINANCE_APPROVAL"
   | "APPROVED"
   | "REJECTED"
+  | "SUSPENDED"
   | "FUNDS_ALLOCATED"
   | "ACTIVE"
   | "EXPIRED"
@@ -79,45 +78,41 @@ export default function OrgCorporateBudget({
     message: string;
   } | null>(null);
 
-  // Timeline & Finance Action Modals
+  // Timeline Modal
   const [activeTimeline, setActiveTimeline] = useState<{
     policy: CorporatePolicy;
     employees: any[];
     merchants: any[];
     timeline: any[];
   } | null>(null);
-  const [reviewingPolicy, setReviewingPolicy] = useState<CorporatePolicy | null>(null);
-  const [reviewComments, setReviewComments] = useState("");
-  const [rejectionReason, setRejectionReason] = useState("");
-  const [actionLoading, setActionLoading] = useState(false);
 
   const loadAllData = async () => {
     try {
       setLoading(true);
-      const [polRes, empRes, mercRes, walRes, scansRes, retRes] = await Promise.all([
+      const [polRes, empRes, mercRes, walRes, scansRes, retRes] = await Promise.allSettled([
         fetchOrgPolicies(),
         fetchOrgEmployees(),
         fetchOrgMerchantCodes(),
         fetchOrgWallet(),
-        employeeApi.getOrgMonitoringScans().catch(() => ({ scans: [] })),
-        employeeApi.getOrgMonitoringTreasuryReturns().catch(() => ({ returns: [] })),
+        employeeApi.getOrgMonitoringScans(),
+        employeeApi.getOrgMonitoringTreasuryReturns(),
       ]);
-      setPolicies(polRes.policies);
-      setEmployees(empRes.employees);
-      setMerchants(mercRes.merchants);
-      setWallet(walRes.wallet);
-      setMonitoringScans(scansRes.scans || []);
-      setMonitoringReturns(retRes.returns || []);
+      setPolicies(polRes.status === "fulfilled" ? polRes.value.policies || [] : []);
+      const loadedEmps = empRes.status === "fulfilled" ? empRes.value.employees || [] : [];
+      const loadedMercs = mercRes.status === "fulfilled" ? mercRes.value.merchants || [] : [];
+      setEmployees(loadedEmps);
+      setMerchants(loadedMercs);
+      setWallet(walRes.status === "fulfilled" ? walRes.value.wallet : null);
+      setMonitoringScans(scansRes.status === "fulfilled" ? scansRes.value.scans || [] : []);
+      setMonitoringReturns(retRes.status === "fulfilled" ? retRes.value.returns || [] : []);
 
       // Pre-populate selections if currently empty
-      if (empRes.employees?.length > 0 && selectedEmpIds.length === 0) {
-        setSelectedEmpIds(empRes.employees.map((e: OrgEmployee) => e.employee_id || e.id));
+      if (loadedEmps.length > 0 && selectedEmpIds.length === 0) {
+        setSelectedEmpIds(loadedEmps.map((e: OrgEmployee) => e.employee_id || e.id));
       }
-      if (mercRes.merchants?.length > 0 && selectedMerchantCodes.length === 0) {
-        setSelectedMerchantCodes(mercRes.merchants.map((m: OrgMerchant) => m.merchant_code));
+      if (loadedMercs.length > 0 && selectedMerchantCodes.length === 0) {
+        setSelectedMerchantCodes(loadedMercs.map((m: OrgMerchant) => m.merchant_code));
       }
-    } catch {
-      setPolicies([]);
     } finally {
       setLoading(false);
     }
@@ -154,50 +149,6 @@ export default function OrgCorporateBudget({
       setActiveTimeline(data);
     } catch (e) {
       alert((e as Error).message);
-    }
-  };
-
-  const handleFinanceApprove = async () => {
-    if (!reviewingPolicy) return;
-    try {
-      setActionLoading(true);
-      await approveOrgPolicy(reviewingPolicy.id, reviewComments);
-      setReviewingPolicy(null);
-      setReviewComments("");
-      await loadAllData();
-      setSuccessNotice({
-        policyId: reviewingPolicy.id,
-        status: "FUNDS_ALLOCATED",
-        message: `Policy ${reviewingPolicy.id} approved by Finance! Funds have been securely allocated and transferred to employee corporate allowances.`,
-      });
-    } catch (e) {
-      alert((e as Error).message);
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleFinanceReject = async () => {
-    if (!reviewingPolicy) return;
-    if (!rejectionReason) {
-      alert("Rejection reason is mandatory.");
-      return;
-    }
-    try {
-      setActionLoading(true);
-      await rejectOrgPolicy(reviewingPolicy.id, rejectionReason);
-      setReviewingPolicy(null);
-      setRejectionReason("");
-      await loadAllData();
-      setSuccessNotice({
-        policyId: reviewingPolicy.id,
-        status: "REJECTED",
-        message: `Policy ${reviewingPolicy.id} has been rejected by Finance. Reserved funds returned to company treasury.`,
-      });
-    } catch (e) {
-      alert((e as Error).message);
-    } finally {
-      setActionLoading(false);
     }
   };
 
@@ -428,6 +379,7 @@ export default function OrgCorporateBudget({
           { id: "PENDING_FINANCE_APPROVAL", label: "Pending Approval" },
           { id: "FUNDS_ALLOCATED", label: "Funds Allocated" },
           { id: "ACTIVE", label: "Active" },
+          { id: "SUSPENDED", label: "Suspended" },
           { id: "REJECTED", label: "Rejected" },
           { id: "DRAFT", label: "Draft" },
           { id: "QR_SCANS", label: `QR Scan Activity (${monitoringScans.length})` },
@@ -617,13 +569,56 @@ export default function OrgCorporateBudget({
                     <th style={{ padding: "12px 16px" }}>Allocated</th>
                     <th style={{ padding: "12px 16px" }}>Validity</th>
                     <th style={{ padding: "12px 16px" }}>Status</th>
-                    <th style={{ padding: "12px 16px", textAlign: "right" }}>Actions</th>
+                    <th style={{ padding: "12px 16px", minWidth: 230 }}>Policy Stage &amp; Tracking</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filtered.map((pol) => {
+                    const isDraft = pol.status === "DRAFT";
                     const isPending = pol.status === "PENDING_FINANCE_APPROVAL";
-                    const isAllocated = pol.status === "FUNDS_ALLOCATED" || pol.status === "ACTIVE";
+                    const isAllocated = pol.status === "FUNDS_ALLOCATED" || pol.status === "ACTIVE" || pol.status === "APPROVED";
+                    const isSuspended = pol.status === "SUSPENDED";
+                    const isRejected = pol.status === "REJECTED";
+                    const isExpired = pol.status === "EXPIRED";
+
+                    const stageStep = isDraft ? 1 : isPending ? 2 : 3;
+                    const stageColor = isSuspended
+                      ? "#dc2626"
+                      : isRejected
+                        ? "#dc2626"
+                        : isExpired
+                          ? "#64748b"
+                          : isAllocated
+                            ? "#10b981"
+                            : isPending
+                              ? "#d97706"
+                              : "#4f46e5";
+
+                    const stageHeadline = isDraft
+                      ? "Stage 1 of 3 · Draft (Not Submitted)"
+                      : isPending
+                        ? "Stage 2 of 3 · Awaiting Finance Review"
+                        : isSuspended
+                          ? "Suspended · Policy Paused"
+                          : isRejected
+                            ? "Stopped · Rejected by Finance"
+                            : isExpired
+                              ? "Completed · Validity Expired"
+                              : "Stage 3 of 3 · Active & Funds Allocated";
+
+                    const stageDetail = isSuspended
+                      ? (pol.finance_comments || pol.rejection_reason || "Spending temporarily suspended")
+                      : isRejected
+                        ? (pol.rejection_reason || pol.finance_comments || "Declined during Finance review")
+                        : isAllocated
+                          ? [
+                              pol.allocation_reference ? `Ref: ${pol.allocation_reference}` : null,
+                              pol.reviewed_by ? `Approved by ${pol.reviewed_by}` : null,
+                            ].filter(Boolean).join(" · ") || "Ready for employee spending"
+                          : isPending
+                            ? (pol.submitted_by ? `Submitted by ${pol.submitted_by}` : "Queued for Finance Team")
+                            : "Save and submit to trigger Finance review";
+
                     return (
                       <tr key={pol.id} style={{ borderBottom: "1px solid #e2e8f0" }}>
                         <td
@@ -684,19 +679,19 @@ export default function OrgCorporateBudget({
                         <td data-label="Status" style={{ padding: "12px 16px" }}>
                           <span
                             style={{
-                              background: isAllocated
-                                ? "#d1fae5"
-                                : isPending
-                                  ? "#fef3c7"
-                                  : pol.status === "REJECTED"
-                                    ? "#fee2e2"
+                              background: isSuspended || isRejected
+                                ? "#fee2e2"
+                                : isAllocated
+                                  ? "#d1fae5"
+                                  : isPending
+                                    ? "#fef3c7"
                                     : "#f1f5f9",
-                              color: isAllocated
-                                ? "#065f46"
-                                : isPending
-                                  ? "#92400e"
-                                  : pol.status === "REJECTED"
-                                    ? "#991b1b"
+                              color: isSuspended || isRejected
+                                ? "#991b1b"
+                                : isAllocated
+                                  ? "#065f46"
+                                  : isPending
+                                    ? "#92400e"
                                     : "#475569",
                               padding: "3px 10px",
                               borderRadius: 12,
@@ -709,32 +704,32 @@ export default function OrgCorporateBudget({
                           </span>
                         </td>
                         <td
-                          data-label="Actions"
-                          style={{ padding: "12px 16px", textAlign: "right" }}
+                          data-label="Policy Stage & Tracking"
+                          style={{ padding: "12px 16px" }}
                         >
-                          <div style={{ display: "inline-flex", gap: "0.4rem" }}>
-                            <button
-                              type="button"
-                              className="admin-btn admin-btn--secondary"
-                              style={{ padding: "4px 8px", fontSize: "0.8rem" }}
-                              onClick={() => openTimeline(pol.id)}
-                            >
-                              Timeline
-                            </button>
-                            {isPending && (
-                              <button
-                                type="button"
-                                className="admin-btn admin-btn--primary"
-                                style={{ padding: "4px 8px", fontSize: "0.8rem" }}
-                                onClick={() => {
-                                  setReviewingPolicy(pol);
-                                  setReviewComments("");
-                                  setRejectionReason("");
-                                }}
-                              >
-                                Finance Review
-                              </button>
-                            )}
+                          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                              {[1, 2, 3].map((step) => {
+                                const active = step <= stageStep;
+                                return (
+                                  <span
+                                    key={step}
+                                    style={{
+                                      height: 5,
+                                      flex: 1,
+                                      borderRadius: 99,
+                                      background: active ? stageColor : "#e2e8f0",
+                                    }}
+                                  />
+                                );
+                              })}
+                            </div>
+                            <div style={{ fontSize: 12, fontWeight: 700, color: stageColor }}>
+                              {stageHeadline}
+                            </div>
+                            <div style={{ fontSize: 11, color: "#64748b", lineHeight: 1.35 }}>
+                              {stageDetail}
+                            </div>
                           </div>
                         </td>
                       </tr>
@@ -1419,81 +1414,6 @@ export default function OrgCorporateBudget({
                 onClick={() => setActiveTimeline(null)}
               >
                 Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Finance Review Action Modal */}
-      {reviewingPolicy && (
-        <div className="admin-modal-overlay" onClick={() => setReviewingPolicy(null)}>
-          <div className="admin-modal" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()}>
-            <h3>🛡️ Finance Review & Fund Allocation</h3>
-            <p className="admin-modal__sub">
-              {reviewingPolicy.policy_name} ({reviewingPolicy.id})
-            </p>
-
-            <div
-              style={{
-                background: "#f8fafc",
-                padding: 14,
-                borderRadius: 10,
-                border: "1px solid #e2e8f0",
-                marginBottom: 16,
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                <span style={{ fontSize: 12, color: "#64748b" }}>REQUESTED AMOUNT:</span>
-                <strong style={{ fontSize: 16, color: "#1e293b" }}>
-                  {formatINR(reviewingPolicy.requested_amount_paise)}
-                </strong>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ fontSize: 12, color: "#64748b" }}>COMPANY AVAILABLE BALANCE:</span>
-                <strong style={{ fontSize: 14, color: "#10b981" }}>{availableBalanceLabel}</strong>
-              </div>
-            </div>
-
-            <div className="admin-field" style={{ marginBottom: 14 }}>
-              <label>Finance Review Comments (Optional for Approval)</label>
-              <textarea
-                className="admin-input"
-                rows={2}
-                placeholder="e.g. Approved per Q2 travel guidelines"
-                value={reviewComments}
-                onChange={(e) => setReviewComments(e.target.value)}
-              />
-            </div>
-
-            <div className="admin-field" style={{ marginBottom: 16 }}>
-              <label>Rejection Reason (Mandatory if Rejecting)</label>
-              <input
-                type="text"
-                className="admin-input"
-                placeholder="Reason for declining allocation"
-                value={rejectionReason}
-                onChange={(e) => setRejectionReason(e.target.value)}
-              />
-            </div>
-
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-              <button
-                type="button"
-                className="admin-btn"
-                style={{ background: "#fee2e2", color: "#991b1b", border: "1px solid #fecaca" }}
-                disabled={actionLoading}
-                onClick={handleFinanceReject}
-              >
-                Reject Policy
-              </button>
-              <button
-                type="button"
-                className="admin-btn admin-btn--primary"
-                disabled={actionLoading}
-                onClick={handleFinanceApprove}
-              >
-                {actionLoading ? "Executing Allocation…" : "Approve & Allocate Funds"}
               </button>
             </div>
           </div>

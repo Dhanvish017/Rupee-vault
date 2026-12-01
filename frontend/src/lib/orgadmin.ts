@@ -77,7 +77,17 @@ export interface OrgVendor {
   account_number?: string;
   account_number_masked?: string;
   ifsc_code?: string;
+  upi_id?: string;
   status: "verified" | "pending" | "rejected" | "suspended";
+  created_at: string;
+}
+
+export interface OrgWorkspaceUser {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  status: "Active" | "Disabled";
   created_at: string;
 }
 
@@ -266,6 +276,36 @@ export async function createOrgVendor(payload: Partial<OrgVendor> & { merchant_c
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export async function fetchOrgWorkspaceUsers() {
+  return apiRequest<{ users: OrgWorkspaceUser[] }>("/api/organization/workspace-users");
+}
+
+export async function createVendorAccount(payload: {
+  full_name: string;
+  email: string;
+  password: string;
+  phone?: string;
+  merchant_code?: string;
+}) {
+  return apiRequest<{ id: number; email: string; full_name: string; merchant_code: string; role: string }>(
+    "/api/organization/vendors/accounts",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function setVendorAccess(accountId: number, active: boolean) {
+  return apiRequest<{ success: boolean; active: boolean }>(
+    `/api/organization/vendors/accounts/${accountId}/access`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ active }),
+    }
+  );
 }
 
 export async function fetchOrgMerchantCodes() {

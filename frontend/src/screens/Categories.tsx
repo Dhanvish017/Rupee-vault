@@ -11,6 +11,7 @@ interface CategoriesProps {
   onNavigate: (id: NavId) => void;
   onScan?: () => void;
   initials?: string;
+  categories?: Category[];
 }
 
 /**
@@ -19,13 +20,21 @@ interface CategoriesProps {
  */
 const SHOW_ICONS_ON_ALL_TILES = true;
 
-export default function Categories({ onBack, onSelect, onOpenProfile, onNavigate, onScan, initials = "JD" }: CategoriesProps) {
+export default function Categories({
+  onBack,
+  onSelect,
+  onOpenProfile,
+  onNavigate,
+  onScan,
+  initials = "JD",
+  categories = CATEGORIES,
+}: CategoriesProps) {
   const [query, setQuery] = useState("");
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? CATEGORIES.filter((c) => c.label.toLowerCase().includes(q)) : CATEGORIES;
-  }, [query]);
+    return q ? categories.filter((c) => c.label.toLowerCase().includes(q)) : categories;
+  }, [query, categories]);
 
   return (
     <div className="screen screen--categories">

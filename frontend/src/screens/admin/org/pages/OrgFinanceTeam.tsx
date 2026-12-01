@@ -291,18 +291,6 @@ export default function OrgFinanceTeam() {
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                   />
                 </div>
-                <div className="admin-field">
-                  <label>Finance Designation</label>
-                  <select
-                    className="admin-input"
-                    value={formData.designation}
-                    onChange={(e) => setFormData({ ...formData, designation: e.target.value })}
-                  >
-                    {FINANCE_DESIGNATIONS.map((d) => (
-                      <option key={d} value={d}>{d}</option>
-                    ))}
-                  </select>
-                </div>
                 <div className="admin-field" style={{ gridColumn: "1 / -1" }}>
                   <label>Initial Login Password (optional)</label>
                   <input

@@ -88,6 +88,7 @@ export interface CheckoutInput {
   /** stable id of the real-world bill / invoice; the server refuses to take a second payment for it */
   idemKey?: string;
   companyName: string;
+  preferredMethod?: "upi" | "card" | "netbanking" | "wallet";
   prefill?: { name?: string; email?: string; contact?: string };
 }
 export type CheckoutResult =
@@ -100,17 +101,34 @@ export type CheckoutResult =
 export async function payWithRazorpay(i: CheckoutInput): Promise<CheckoutResult> {
   let order: { orderId: string; amount: number; keyId: string; mode: "test" | "live" };
   try {
-    [order] = await Promise.all([
-      api<typeof order>("/api/payments/order", {
-        method: "POST",
-        body: JSON.stringify({
-          paymentRequestId: i.paymentRequestId,
-          amountPaise: i.amountPaise, paymentId: i.paymentId, serviceLabel: i.serviceLabel,
-          payee: i.payee, title: i.title, ref: i.ref, idemKey: i.idemKey,
-        }),
+    order = await api<typeof order>("/api/payments/order", {
+      method: "POST",
+      body: JSON.stringify({
+        paymentRequestId: i.paymentRequestId,
+        amountPaise: i.amountPaise, paymentId: i.paymentId, serviceLabel: i.serviceLabel,
+        payee: i.payee, title: i.title, ref: i.ref, idemKey: i.idemKey,
       }),
-      loadCheckoutScript(),
-    ]);
+    });
+  } catch (e) {
+    return { status: "failed", reason: (e as Error).message };
+  }
+
+  // Simulated local Razorpay test checkout when using the built-in PoC key
+  if (order.keyId === "rzp_test_simulated_key") {
+    return confirmOnServer(
+      order,
+      {
+        razorpay_order_id: order.orderId,
+        razorpay_payment_id: `pay_sim_${Date.now().toString(36)}`,
+        razorpay_signature: "simulated_sig",
+      },
+      i.paymentRequestId,
+      i.preferredMethod || "upi",
+    );
+  }
+
+  try {
+    await loadCheckoutScript();
   } catch (e) {
     return { status: "failed", reason: (e as Error).message };
   }
@@ -132,7 +150,7 @@ export async function payWithRazorpay(i: CheckoutInput): Promise<CheckoutResult>
       order_id: order.orderId,
       name: i.companyName || "Rupee Vault",
       description: `${i.title} · ${i.payee}`.slice(0, 250),
-      prefill: i.prefill,
+      prefill: { ...i.prefill, ...(i.preferredMethod ? { method: i.preferredMethod } : {}) },
       notes: { service: i.serviceLabel, ref: i.ref },
       theme: { color: "#5e3a8c" },
       retry: { enabled: true, max_count: 4 },
@@ -155,7 +173,7 @@ export async function payWithRazorpay(i: CheckoutInput): Promise<CheckoutResult>
       },
       handler: (r: CheckoutResponse) => {
         paying = true;
-        void confirmOnServer(order, r).then(done);
+        void confirmOnServer(order, r, i.paymentRequestId, i.preferredMethod).then(done);
       },
     });
     // A failed attempt is NOT the end: Checkout lets the customer retry inside the same popup (even with another
@@ -186,12 +204,17 @@ export const refreshServerPaymentStatus = (orderId: string) =>
 async function confirmOnServer(
   order: { orderId: string; mode: "test" | "live" },
   r: CheckoutResponse,
+  paymentRequestId?: string,
+  method?: string,
 ): Promise<CheckoutResult> {
   let lastError = "";
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt) await new Promise((res) => setTimeout(res, 1000 * attempt));
     try {
-      const v = await api<{ verified: boolean; confirmed?: boolean; paymentId: string; method: string }>("/api/payments/verify", { method: "POST", body: JSON.stringify(r) });
+      const v = await api<{ verified: boolean; confirmed?: boolean; paymentId: string; method: string }>("/api/payments/verify", {
+        method: "POST",
+        body: JSON.stringify({ ...r, paymentRequestId, method }),
+      });
       if (!v.verified) return { status: "failed", orderId: order.orderId, reason: "Payment could not be verified" };
       if (v.confirmed !== false) return { status: "paid", orderId: order.orderId, paymentId: v.paymentId, method: v.method, mode: order.mode };
       lastError = "Razorpay accepted the payment, but the server has not confirmed settlement yet.";

@@ -5,7 +5,6 @@ import {
   updateOrgEmployee,
   toggleOrgEmployeeStatus,
   type OrgEmployee,
-  formatINR,
 } from "../../../../lib/orgadmin";
 
 export default function OrgEmployees() {
@@ -175,8 +174,6 @@ export default function OrgEmployees() {
                   <th style={{ padding: "12px 16px" }}>Name / Email</th>
                   <th style={{ padding: "12px 16px" }}>Department</th>
                   <th style={{ padding: "12px 16px" }}>Designation</th>
-                  <th style={{ padding: "12px 16px" }}>Corporate Allowance</th>
-                  <th style={{ padding: "12px 16px" }}>Joining Date</th>
                   <th style={{ padding: "12px 16px" }}>Status</th>
                   <th style={{ padding: "12px 16px", textAlign: "right" }}>Actions</th>
                 </tr>
@@ -196,12 +193,6 @@ export default function OrgEmployees() {
                     </td>
                     <td data-label="Designation" style={{ padding: "12px 16px", fontSize: 13, fontWeight: 500 }}>
                       {emp.designation || "Staff"}
-                    </td>
-                    <td data-label="Corporate Allowance" style={{ padding: "12px 16px", fontWeight: 700, color: emp.corporate_allowance_paise > 0 ? "#10b981" : "#64748b" }}>
-                      {formatINR(emp.corporate_allowance_paise || 0)}
-                    </td>
-                    <td data-label="Joining Date" style={{ padding: "12px 16px", fontSize: 12, color: "#64748b" }}>
-                      {emp.joining_date || "—"}
                     </td>
                     <td data-label="Status" style={{ padding: "12px 16px" }}>
                       <span

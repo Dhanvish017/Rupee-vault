@@ -4,6 +4,7 @@ import OrgDashboard from "./org/pages/OrgDashboard";
 import OrgEmployees from "./org/pages/OrgEmployees";
 import OrgFinanceTeam from "./org/pages/OrgFinanceTeam";
 import OrgWallets from "./org/pages/OrgWallets";
+import OrgVendors from "./org/pages/OrgVendors";
 import OrgCorporateBudget from "./org/pages/OrgCorporateBudget";
 import OrgServices from "./org/pages/OrgServices";
 import OrgReports from "./org/pages/OrgReports";
@@ -391,19 +392,7 @@ export default function OrgAdminDashboard({
           {page === "employees" && <OrgEmployees />}
           {page === "finance" && <OrgFinanceTeam />}
           {page === "wallets" && <OrgWallets />}
-          {page === "vendors" && (
-            <div className="admin-page-card">
-              <h2>Vendors &amp; escrow</h2>
-              <p>Vendor records, invoices and escrow settlements are managed in the existing vendor portal.</p>
-              <button
-                type="button"
-                className="btn btn--primary"
-                onClick={() => onNavigateTo?.("vendor-portal")}
-              >
-                Open vendor portal
-              </button>
-            </div>
-          )}
+          {page === "vendors" && <OrgVendors />}
           {page === "corporate_budget" && (
             <OrgCorporateBudget
               autoOpenWizard={autoOpenBudgetWizard}

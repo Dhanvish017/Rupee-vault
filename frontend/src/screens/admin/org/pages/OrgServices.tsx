@@ -231,6 +231,7 @@ export default function OrgServices() {
     setSaveStatus("saving");
     try {
       await saveOrgServices(payload);
+      window.dispatchEvent(new CustomEvent("eruppee:services-updated", { detail: updated }));
       setSaveStatus("saved");
       setTimeout(() => setSaveStatus("idle"), 2000);
     } catch (e) {

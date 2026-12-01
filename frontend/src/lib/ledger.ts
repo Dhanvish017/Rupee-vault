@@ -180,7 +180,10 @@ export const needsApproval = (r: PaymentRequest, rules?: ApprovalRules) =>
 export const paymentsFor = (s: State, serviceId: string) => s.payments.filter((p) => p.serviceId === serviceId);
 
 /** Opens Razorpay Checkout for a record and returns the updated record (or null if the popup was closed). */
-async function charge(rec: PaymentRecord): Promise<PaymentRecord | null> {
+async function charge(
+  rec: PaymentRecord,
+  preferredMethod?: "upi" | "card" | "netbanking" | "wallet",
+): Promise<PaymentRecord | null> {
   const company = loadProfile();
   const r = await payWithRazorpay({
     paymentId: rec.id,
@@ -192,6 +195,7 @@ async function charge(rec: PaymentRecord): Promise<PaymentRecord | null> {
     ref: rec.ref,
     idemKey: rec.idemKey,
     companyName: company.companyName,
+    preferredMethod,
     prefill: { name: company.companyName, email: company.email, contact: company.phone },
   });
   const now = new Date().toISOString();
@@ -219,7 +223,10 @@ export interface SubmitResult {
  * Create a payment. Approval-needed payments are parked as "waiting_approval" and nothing is charged yet;
  * everything else opens Razorpay Checkout straight away.
  */
-export async function submitPayment(req: PaymentRequest): Promise<SubmitResult> {
+export async function submitPayment(
+  req: PaymentRequest,
+  preferredMethod?: "upi" | "card" | "netbanking" | "wallet",
+): Promise<SubmitResult> {
   const dup = findDuplicate(req);
   if (dup) return { record: dup, duplicate: true };
 
@@ -240,7 +247,7 @@ export async function submitPayment(req: PaymentRequest): Promise<SubmitResult> 
     commit({ ...state, payments: [base, ...state.payments] });
     return { record: base, duplicate: response.duplicate };
   }
-  const done = await charge(base);
+  const done = await charge(base, preferredMethod);
   if (!done) {
     const approved = { ...base, status: "approved" as const };
     commit({ ...state, payments: [approved, ...state.payments] });

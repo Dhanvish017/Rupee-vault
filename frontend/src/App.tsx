@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Login from "./screens/Login";
 import Home from "./screens/Home";
 import Categories from "./screens/Categories";
+import { CATEGORIES, isCategoryEnabled } from "./data/categories";
+import { fetchOrgServices, type OrgServiceItem } from "./lib/orgadmin";
 import Profile from "./screens/Profile";
 import SubscriptionsFlow from "./screens/subscriptions/SubscriptionsFlow";
 import BillPayFlow from "./screens/services/BillPayFlow";
@@ -91,6 +93,26 @@ export default function App() {
   const [categoryReturnScreen, setCategoryReturnScreen] = useState<CategoryReturnScreen>("home");
   const [historyReturnScreen, setHistoryReturnScreen] = useState<CategoryReturnScreen>("home");
   const [vendorPortalReturn, setVendorPortalReturn] = useState<Screen>("home");
+  const [enabledServiceKeys, setEnabledServiceKeys] = useState<Set<string> | null>(null);
+
+  const loadEnabledServices = useCallback(() => {
+    void fetchOrgServices()
+      .then((res) => {
+        if (Array.isArray(res.services)) {
+          setEnabledServiceKeys(
+            new Set(res.services.filter((s) => Boolean(s.enabled)).map((s) => s.service_key))
+          );
+        }
+      })
+      .catch(() => {
+        // Keep current state if services cannot be fetched
+      });
+  }, []);
+
+  const enabledCategories = useMemo(
+    () => CATEGORIES.filter((cat) => isCategoryEnabled(cat, enabledServiceKeys)),
+    [enabledServiceKeys]
+  );
 
   const hydrateCompany = useCallback((importLegacy: boolean) => {
     void syncCompanyData(importLegacy)
@@ -241,7 +263,22 @@ export default function App() {
     return () => window.removeEventListener("eruppee:nav", h);
   }, []);
   useEffect(() => {
-    if (!user || user.role === "superadmin" || user.role === "vendor" || user.isPlatformAdmin) return;
+    if (!user || user.role === "superadmin" || user.role === "vendor" || user.isPlatformAdmin) {
+      setEnabledServiceKeys(null);
+      return;
+    }
+    loadEnabledServices();
+    const handleServicesUpdated = (e: Event) => {
+      const items = (e as CustomEvent<OrgServiceItem[]>).detail;
+      if (Array.isArray(items)) {
+        setEnabledServiceKeys(
+          new Set(items.filter((s) => Boolean(s.enabled)).map((s) => s.service_key))
+        );
+      } else {
+        loadEnabledServices();
+      }
+    };
+    window.addEventListener("eruppee:services-updated", handleServicesUpdated);
     const refresh = () => {
       void refreshCompanyData()
         .then((profile) => {
@@ -249,10 +286,20 @@ export default function App() {
           setDataRefreshError(null);
         })
         .catch((error: Error) => setDataRefreshError(error.message));
+      loadEnabledServices();
     };
     const timer = window.setInterval(refresh, 15000);
-    return () => window.clearInterval(timer);
-  }, [user?.id, user?.role, user?.isPlatformAdmin]);
+    return () => {
+      window.removeEventListener("eruppee:services-updated", handleServicesUpdated);
+      window.clearInterval(timer);
+    };
+  }, [user?.id, user?.role, user?.isPlatformAdmin, loadEnabledServices]);
+
+  useEffect(() => {
+    if ((screen === "home" || screen === "categories") && user && user.role !== "superadmin" && user.role !== "vendor") {
+      loadEnabledServices();
+    }
+  }, [screen, user, loadEnabledServices]);
   const backHome = () => setScreen("home");
   const exitCategory = () => setScreen(categoryReturnScreen);
   const userName = nameFromEmail(email);
@@ -377,6 +424,7 @@ export default function App() {
                 company={company.companyName}
                 userName={userName}
                 initials={initials}
+                categories={enabledCategories}
                 onSeeAllCategories={() => setScreen("categories")}
                 onSelectCategory={(id) => openCategory(id, "home")}
                 onOpenProfile={() => setScreen("profile")}
@@ -384,11 +432,11 @@ export default function App() {
                 onNavigate={navigate}
                 onScan={() => setShowScanModal(true)}
                 onGoToOrgAdmin={user.role === "admin" ? () => setScreen("org-admin-dashboard") : undefined}
-                onGoToVendorPortal={user.role === "finance" || user.role === "admin" ? () => openVendorPortal("home") : undefined}
               />
             )}
             {user && screen === "categories" && (
               <Categories
+                categories={enabledCategories}
                 onBack={() => setScreen("home")}
                 onSelect={(c) => openCategory(c.id, "categories")}
                 onOpenProfile={() => setScreen("profile")}
@@ -402,6 +450,7 @@ export default function App() {
                 {(categoryId === "bills-hub" || categoryId === "utilities-hub") && (
                   <BillsHub
                     mode={categoryId === "utilities-hub" ? "utilities" : "all"}
+                    enabledServiceKeys={enabledServiceKeys}
                     onSelect={(svcId) => {
                       setCategoryId(svcId);
                     }}

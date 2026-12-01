@@ -18,8 +18,8 @@ type VendorRow = {
   email: string;
   phone?: string;
   category: string;
-  bank_name?: string;
-  account_number_masked?: string;
+  upi_id?: string;
+  address?: string;
   status: string;
   statusLabel: string;
   created_at?: string | null;
@@ -30,23 +30,19 @@ type VendorRow = {
   merchant?: OrgMerchant;
 };
 
+const CATEGORY_OPTIONS = ["Cab", "Hotel", "Airline", "Restaurant"] as const;
+const CUSTOM_CATEGORY_VALUE = "__custom__";
+
 const EMPTY_FORM = {
   name: "",
-  vendor_code: "",
-  category: "supplier",
-  contact_person: "",
   email: "",
-  password: "",
-  confirm_password: "",
   phone: "",
+  merchant_code: "",
+  password: "",
+  categorySelect: "Cab",
+  customCategory: "",
+  upi_id: "",
   address: "",
-  gstin: "",
-  service_description: "",
-  account_holder_name: "",
-  bank_name: "",
-  account_number: "",
-  ifsc_code: "",
-  status: "pending" as OrgVendor["status"],
 };
 
 export default function OrgVendors() {
@@ -70,8 +66,6 @@ export default function OrgVendors() {
   const loadData = async () => {
     setLoading(true);
     setLoadError(null);
-    // Directory entries and vendor login accounts are separate sources; a failure
-    // in one must not hide the other.
     const [directory, workspace] = await Promise.allSettled([
       fetchOrgVendors(),
       fetchOrgWorkspaceUsers(),
@@ -94,63 +88,83 @@ export default function OrgVendors() {
     void loadData();
   }, []);
 
+  const resolvedCategory =
+    form.categorySelect === CUSTOM_CATEGORY_VALUE
+      ? form.customCategory.trim()
+      : form.categorySelect;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setNotice(null);
+
     if (!form.name.trim()) {
       setErrorMsg("Vendor name is required.");
       return;
     }
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email.trim())) {
-      setErrorMsg("A valid vendor email is required for the login account.");
+      setErrorMsg("A valid vendor email is required.");
+      return;
+    }
+    if (!form.phone.trim()) {
+      setErrorMsg("Phone number is required.");
+      return;
+    }
+    if (!form.merchant_code.trim()) {
+      setErrorMsg("Merchant code is required.");
       return;
     }
     if (form.password.length < 12) {
       setErrorMsg("Password must be at least 12 characters.");
       return;
     }
-    if (form.password !== form.confirm_password) {
-      setErrorMsg("Password and confirm password do not match.");
+    if (!resolvedCategory) {
+      setErrorMsg("Please select or type a category.");
       return;
     }
+
     setSubmitting(true);
     try {
-      // Real login first: the password is applied by the backend when the user is created.
+      const merchantCode = form.merchant_code.trim().toUpperCase();
       const account = await createVendorAccount({
         full_name: form.name.trim(),
         email: form.email.trim(),
         password: form.password,
+        phone: form.phone.trim(),
+        merchant_code: merchantCode,
       });
+
       let directoryMessage = "";
       try {
         const res = await createOrgVendor({
           name: form.name.trim(),
-          vendor_code: form.vendor_code.trim() || account.merchant_code,
-          category: form.category.trim() || "other",
-          contact_person: form.contact_person.trim() || undefined,
+          vendor_code: merchantCode,
+          category: resolvedCategory,
           email: form.email.trim(),
-          phone: form.phone.trim() || undefined,
+          phone: form.phone.trim(),
+          upi_id: form.upi_id.trim() || undefined,
           address: form.address.trim() || undefined,
-          gstin: form.gstin.trim() || undefined,
-          service_description: form.service_description.trim() || undefined,
-          account_holder_name: form.account_holder_name.trim() || undefined,
-          bank_name: form.bank_name.trim() || undefined,
-          account_number: form.account_number.trim() || undefined,
-          ifsc_code: form.ifsc_code.trim() || undefined,
-          status: form.status,
+          status: "verified",
+          merchant_codes: [
+            {
+              name: form.name.trim(),
+              code: merchantCode,
+              category: resolvedCategory,
+            },
+          ],
         });
-        directoryMessage = ` Directory entry: ${res.message}`;
+        directoryMessage = ` ${res.message}`;
       } catch (err) {
         directoryMessage = ` Directory entry could not be saved: ${(err as Error).message}`;
       }
+
       setShowAddModal(false);
       setForm({ ...EMPTY_FORM });
       setShowPassword(false);
-      setNotice(`Vendor login created for ${account.email}.${directoryMessage}`);
+      setNotice(`Vendor "${form.name.trim()}" (${account.email}) added.${directoryMessage}`);
       await loadData();
     } catch (err) {
-      setErrorMsg((err as Error).message || "Could not create vendor login.");
+      setErrorMsg((err as Error).message || "Could not create vendor.");
     } finally {
       setSubmitting(false);
     }
@@ -172,8 +186,8 @@ export default function OrgVendors() {
       email: vendor.email || "",
       phone: vendor.phone,
       category: vendor.category,
-      bank_name: vendor.bank_name,
-      account_number_masked: vendor.account_number_masked,
+      upi_id: vendor.upi_id,
+      address: vendor.address,
       status: active ? "verified" : "suspended",
       statusLabel: account ? account.status : vendor.status,
       created_at: vendor.created_at,
@@ -184,31 +198,33 @@ export default function OrgVendors() {
       merchant: merchantFor(account?.id, vendor.vendor_code),
     };
   });
-  // A vendor with both a login and a directory entry is shown once, with the login attached.
+
   const rows: VendorRow[] = [
     ...directoryRows,
-    ...accounts.filter((account) => !directoryRows.some((row) => row.email.toLowerCase() === account.email.toLowerCase())).map((account) => {
-      const merchant = merchantFor(account.id);
-      const active = account.status === "Active";
-      return {
-        key: `account-${account.id}`,
-        id: String(account.id),
-        vendor_code: merchant?.merchant_code || "—",
-        name: account.name,
-        email: account.email,
-        phone: "",
-        category: merchant?.category || "Vendor account",
-        bank_name: "",
-        account_number_masked: "",
-        status: active ? "verified" : "suspended",
-        statusLabel: account.status,
-        created_at: account.created_at,
-        source: "account" as const,
-        account_id: account.id,
-        login_active: active,
-        merchant,
-      };
-    }),
+    ...accounts
+      .filter((account) => !directoryRows.some((row) => row.email.toLowerCase() === account.email.toLowerCase()))
+      .map((account) => {
+        const merchant = merchantFor(account.id);
+        const active = account.status === "Active";
+        return {
+          key: `account-${account.id}`,
+          id: String(account.id),
+          vendor_code: merchant?.merchant_code || "—",
+          name: account.name,
+          email: account.email,
+          phone: "",
+          category: merchant?.category || "Vendor",
+          upi_id: "",
+          address: merchant?.address || "",
+          status: active ? "verified" : "suspended",
+          statusLabel: account.status,
+          created_at: account.created_at,
+          source: "account" as const,
+          account_id: account.id,
+          login_active: active,
+          merchant,
+        };
+      }),
   ];
 
   const isActiveRow = (row: VendorRow) =>
@@ -225,7 +241,8 @@ export default function OrgVendors() {
       row.name.toLowerCase().includes(q) ||
       row.vendor_code.toLowerCase().includes(q) ||
       row.email.toLowerCase().includes(q) ||
-      row.category.toLowerCase().includes(q)
+      row.category.toLowerCase().includes(q) ||
+      (row.upi_id && row.upi_id.toLowerCase().includes(q))
     );
   });
 
@@ -277,7 +294,7 @@ export default function OrgVendors() {
         <div>
           <h1>Vendor Directory</h1>
           <p style={{ color: "#64748b", fontSize: 13, marginTop: 4 }}>
-            Vendor login accounts and directory entries for this organization. Vendor payments remain in the standalone Vendor dashboard.
+            Add and manage approved vendors, merchant codes, and vendor login credentials for your organization.
           </p>
         </div>
         <button
@@ -312,7 +329,6 @@ export default function OrgVendors() {
         </div>
       )}
 
-      {/* Filter and Search Bar — matches the Super Admin Organizations layout. */}
       <div className="admin-card" style={{ marginBottom: "1.5rem", padding: "1rem" }}>
         <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
           <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
@@ -336,7 +352,7 @@ export default function OrgVendors() {
             <input
               type="text"
               className="admin-input"
-              placeholder="Search by name, code, email or category…"
+              placeholder="Search by name, merchant code, email, category, or UPI ID…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -349,17 +365,17 @@ export default function OrgVendors() {
           <div style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>Loading vendor directory…</div>
         ) : filtered.length === 0 ? (
           <div style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>
-            {rows.length === 0 ? "No vendors yet. Add a vendor to start the directory." : "No vendors match your search."}
+            {rows.length === 0 ? "No vendors yet. Click Add Vendor to register your first vendor." : "No vendors match your search."}
           </div>
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table className="admin-table admin-table-responsive" style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
               <thead>
                 <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
-                  <th style={{ padding: "12px 16px" }}>Vendor Code</th>
-                  <th style={{ padding: "12px 16px" }}>Name / Contact</th>
+                  <th style={{ padding: "12px 16px" }}>Merchant Code</th>
+                  <th style={{ padding: "12px 16px" }}>Vendor / Contact</th>
                   <th style={{ padding: "12px 16px" }}>Category</th>
-                  <th style={{ padding: "12px 16px" }}>Bank</th>
+                  <th style={{ padding: "12px 16px" }}>UPI ID</th>
                   <th style={{ padding: "12px 16px" }}>Status</th>
                   <th style={{ padding: "12px 16px" }}>Added</th>
                   <th style={{ padding: "12px 16px" }}>Actions</th>
@@ -368,24 +384,20 @@ export default function OrgVendors() {
               <tbody>
                 {filtered.map((row) => (
                   <tr key={row.key} style={{ borderBottom: "1px solid #e2e8f0" }}>
-                    <td data-label="Vendor Code" style={{ padding: "12px 16px", fontFamily: "monospace", fontWeight: 700, color: "#4f46e5" }}>
+                    <td data-label="Merchant Code" style={{ padding: "12px 16px", fontFamily: "monospace", fontWeight: 700, color: "#4f46e5" }}>
                       {row.vendor_code}
                     </td>
-                    <td data-label="Name / Contact" style={{ padding: "12px 16px" }}>
+                    <td data-label="Vendor / Contact" style={{ padding: "12px 16px" }}>
                       <div style={{ fontWeight: 600, color: "#1e293b" }}>{row.name}</div>
                       <div style={{ fontSize: 12, color: "#64748b" }}>
                         {row.email || "No email"} {row.phone ? `· ${row.phone}` : ""}
                       </div>
-                      <span style={{ fontSize: 10, color: "#64748b", textTransform: "uppercase", letterSpacing: 0.4 }}>
-                        {row.source === "account" ? "Vendor login account" : "Directory entry"}
-                      </span>
                     </td>
-                    <td data-label="Category" style={{ padding: "12px 16px", fontSize: 13, textTransform: "capitalize" }}>
+                    <td data-label="Category" style={{ padding: "12px 16px", fontSize: 13 }}>
                       {row.category || "—"}
                     </td>
-                    <td data-label="Bank" style={{ padding: "12px 16px", fontSize: 12, color: "#64748b" }}>
-                      {row.bank_name || "—"}
-                      {row.account_number_masked ? ` · ${row.account_number_masked}` : ""}
+                    <td data-label="UPI ID" style={{ padding: "12px 16px", fontSize: 12, color: "#64748b", fontFamily: "monospace" }}>
+                      {row.upi_id || "—"}
                     </td>
                     <td data-label="Status" style={{ padding: "12px 16px" }}>
                       {statusBadge(row.statusLabel)}
@@ -423,15 +435,11 @@ export default function OrgVendors() {
         )}
       </div>
 
-      <p style={{ marginTop: "1rem", fontSize: 12, color: "#64748b" }}>
-        Merchant codes configured: {merchants.length}
-      </p>
-
       {showAddModal && (
         <div className="admin-modal-overlay" onClick={() => setShowAddModal(false)}>
-          <div className="admin-modal" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+          <div className="admin-modal" style={{ maxWidth: 600 }} onClick={(e) => e.stopPropagation()}>
             <h3>➕ Add Vendor</h3>
-            <p className="admin-modal__sub">Create a vendor login account and directory entry for this organization</p>
+            <p className="admin-modal__sub">Register a vendor with merchant code, category, and login credentials</p>
 
             {errorMsg && (
               <div className="callout callout--warn" style={{ marginBottom: "1rem" }}>
@@ -447,170 +455,102 @@ export default function OrgVendors() {
                     type="text"
                     className="admin-input"
                     required
+                    placeholder="e.g. Taj Hotels / Ola Cabs"
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
                   />
                 </div>
                 <div className="admin-field">
-                  <label>Vendor Code</label>
+                  <label>Email *</label>
                   <input
-                    type="text"
+                    type="email"
                     className="admin-input"
-                    placeholder="Generated if blank"
-                    value={form.vendor_code}
-                    onChange={(e) => setForm({ ...form, vendor_code: e.target.value })}
+                    required
+                    autoComplete="off"
+                    placeholder="vendor@example.com"
+                    value={form.email}
+                    onChange={(e) => setForm({ ...form, email: e.target.value })}
                   />
                 </div>
                 <div className="admin-field">
-                  <label>Category</label>
-                  <input
-                    type="text"
-                    className="admin-input"
-                    placeholder="e.g. supplier, security, utilities"
-                    value={form.category}
-                    onChange={(e) => setForm({ ...form, category: e.target.value })}
-                  />
-                </div>
-                <div className="admin-field">
-                  <label>Contact Person</label>
-                  <input
-                    type="text"
-                    className="admin-input"
-                    value={form.contact_person}
-                    onChange={(e) => setForm({ ...form, contact_person: e.target.value })}
-                  />
-                </div>
-                <div className="admin-field" style={{ gridColumn: "1 / -1", borderTop: "1px solid #e2e8f0", paddingTop: 14 }}>
-                  <label style={{ fontWeight: 700 }}>Vendor Login Credentials</label>
-                  <p style={{ fontSize: 12, color: "#64748b", margin: "4px 0 12px" }}>
-                    The vendor signs in on the standalone Vendor dashboard with this email and password. Minimum 12 characters.
-                  </p>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-                    <div className="admin-field">
-                      <label>Login Email *</label>
-                      <input
-                        type="email"
-                        className="admin-input"
-                        required
-                        autoComplete="off"
-                        placeholder="vendor@example.com"
-                        value={form.email}
-                        onChange={(e) => setForm({ ...form, email: e.target.value })}
-                      />
-                    </div>
-                    <div className="admin-field">
-                      <label>Password *</label>
-                      <input
-                        type={showPassword ? "text" : "password"}
-                        className="admin-input"
-                        required
-                        minLength={12}
-                        autoComplete="new-password"
-                        placeholder="At least 12 characters"
-                        value={form.password}
-                        onChange={(e) => setForm({ ...form, password: e.target.value })}
-                      />
-                    </div>
-                    <div className="admin-field">
-                      <label>Confirm Password *</label>
-                      <input
-                        type={showPassword ? "text" : "password"}
-                        className="admin-input"
-                        required
-                        minLength={12}
-                        autoComplete="new-password"
-                        placeholder="Repeat password"
-                        value={form.confirm_password}
-                        onChange={(e) => setForm({ ...form, confirm_password: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, marginTop: 8 }}>
-                    <input type="checkbox" checked={showPassword} onChange={(e) => setShowPassword(e.target.checked)} />
-                    Show password
-                  </label>
-                </div>
-                <div className="admin-field">
-                  <label>Phone</label>
+                  <label>Phone Number *</label>
                   <input
                     type="tel"
                     className="admin-input"
+                    required
+                    placeholder="e.g. +91 9876543210"
                     value={form.phone}
                     onChange={(e) => setForm({ ...form, phone: e.target.value })}
                   />
                 </div>
                 <div className="admin-field">
-                  <label>GSTIN</label>
+                  <label>Merchant Code *</label>
                   <input
                     type="text"
                     className="admin-input"
-                    value={form.gstin}
-                    onChange={(e) => setForm({ ...form, gstin: e.target.value })}
+                    required
+                    placeholder="e.g. TAJ001"
+                    value={form.merchant_code}
+                    onChange={(e) => setForm({ ...form, merchant_code: e.target.value.toUpperCase() })}
                   />
                 </div>
                 <div className="admin-field">
-                  <label>Status</label>
+                  <label>Password *</label>
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    className="admin-input"
+                    required
+                    minLength={12}
+                    autoComplete="new-password"
+                    placeholder="At least 12 characters"
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
+                  />
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, marginTop: 6 }}>
+                    <input type="checkbox" checked={showPassword} onChange={(e) => setShowPassword(e.target.checked)} />
+                    Show password
+                  </label>
+                </div>
+                <div className="admin-field">
+                  <label>Category *</label>
                   <select
                     className="admin-input"
-                    value={form.status}
-                    onChange={(e) => setForm({ ...form, status: e.target.value as OrgVendor["status"] })}
+                    value={form.categorySelect}
+                    onChange={(e) => setForm({ ...form, categorySelect: e.target.value })}
                   >
-                    <option value="pending">Pending</option>
-                    <option value="verified">Verified</option>
-                    <option value="rejected">Rejected</option>
-                    <option value="suspended">Suspended</option>
+                    {CATEGORY_OPTIONS.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                    <option value={CUSTOM_CATEGORY_VALUE}>Other (Type custom category)</option>
                   </select>
+                  {form.categorySelect === CUSTOM_CATEGORY_VALUE && (
+                    <input
+                      type="text"
+                      className="admin-input"
+                      style={{ marginTop: 8 }}
+                      required
+                      placeholder="Type category (e.g. Logistics, Cloud)"
+                      value={form.customCategory}
+                      onChange={(e) => setForm({ ...form, customCategory: e.target.value })}
+                    />
+                  )}
                 </div>
-                <div className="admin-field" style={{ gridColumn: "1 / -1" }}>
-                  <label>Service Description</label>
+                <div className="admin-field">
+                  <label>UPI ID (optional)</label>
                   <input
                     type="text"
                     className="admin-input"
-                    value={form.service_description}
-                    onChange={(e) => setForm({ ...form, service_description: e.target.value })}
+                    placeholder="e.g. vendor@okicici"
+                    value={form.upi_id}
+                    onChange={(e) => setForm({ ...form, upi_id: e.target.value })}
                   />
                 </div>
                 <div className="admin-field">
-                  <label>Account Holder</label>
+                  <label>Address (optional)</label>
                   <input
                     type="text"
                     className="admin-input"
-                    value={form.account_holder_name}
-                    onChange={(e) => setForm({ ...form, account_holder_name: e.target.value })}
-                  />
-                </div>
-                <div className="admin-field">
-                  <label>Bank Name</label>
-                  <input
-                    type="text"
-                    className="admin-input"
-                    value={form.bank_name}
-                    onChange={(e) => setForm({ ...form, bank_name: e.target.value })}
-                  />
-                </div>
-                <div className="admin-field">
-                  <label>Account Number</label>
-                  <input
-                    type="text"
-                    className="admin-input"
-                    value={form.account_number}
-                    onChange={(e) => setForm({ ...form, account_number: e.target.value })}
-                  />
-                </div>
-                <div className="admin-field">
-                  <label>IFSC</label>
-                  <input
-                    type="text"
-                    className="admin-input"
-                    value={form.ifsc_code}
-                    onChange={(e) => setForm({ ...form, ifsc_code: e.target.value })}
-                  />
-                </div>
-                <div className="admin-field" style={{ gridColumn: "1 / -1" }}>
-                  <label>Address</label>
-                  <input
-                    type="text"
-                    className="admin-input"
+                    placeholder="Street, city, state"
                     value={form.address}
                     onChange={(e) => setForm({ ...form, address: e.target.value })}
                   />
@@ -632,36 +572,20 @@ export default function OrgVendors() {
 
       {selectedVendor && (
         <div className="admin-modal-overlay" onClick={() => setSelectedVendor(null)}>
-          <div className="admin-modal" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+          <div className="admin-modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
             <h3>Vendor Profile</h3>
             <p className="admin-modal__sub">{selectedVendor.vendor_code} · {selectedVendor.category}</p>
 
-            <div style={{ marginBottom: 12 }}>
-              <h4 style={{ fontSize: 13, marginBottom: 6 }}>Overview</h4>
-              {detail("Name", selectedVendor.name)}
-              {detail("Login email", selectedVendor.email)}
-              {detail("Login status", selectedVendor.account_id === undefined ? "No login account" : selectedVendor.login_active ? "Active" : "Disabled")}
-              {detail("Directory status", selectedVendor.directory?.status)}
-              {detail("Merchant code", selectedVendor.merchant?.merchant_code || selectedVendor.vendor_code)}
-              {detail("Merchant verification", selectedVendor.merchant?.verification_status)}
-              {detail("Added", selectedVendor.created_at ? String(selectedVendor.created_at).slice(0, 10) : "")}
-            </div>
-
-            <div style={{ marginBottom: 12 }}>
-              <h4 style={{ fontSize: 13, marginBottom: 6 }}>Contact &amp; business details</h4>
-              {detail("Contact person", selectedVendor.directory?.contact_person)}
-              {detail("Phone", selectedVendor.directory?.phone || selectedVendor.phone)}
-              {detail("GSTIN", selectedVendor.directory?.gstin)}
-              {detail("Service description", selectedVendor.directory?.service_description)}
-              {detail("Address", selectedVendor.directory?.address)}
-            </div>
-
             <div style={{ marginBottom: 16 }}>
-              <h4 style={{ fontSize: 13, marginBottom: 6 }}>Bank details</h4>
-              {detail("Account holder", selectedVendor.directory?.account_holder_name)}
-              {detail("Bank", selectedVendor.directory?.bank_name || selectedVendor.bank_name)}
-              {detail("Account number", selectedVendor.directory?.account_number_masked || selectedVendor.account_number_masked)}
-              {detail("IFSC", selectedVendor.directory?.ifsc_code)}
+              {detail("Vendor Name", selectedVendor.name)}
+              {detail("Email", selectedVendor.email)}
+              {detail("Phone Number", selectedVendor.phone || selectedVendor.directory?.phone)}
+              {detail("Merchant Code", selectedVendor.vendor_code)}
+              {detail("Category", selectedVendor.category)}
+              {detail("UPI ID", selectedVendor.upi_id || selectedVendor.directory?.upi_id)}
+              {detail("Address", selectedVendor.address || selectedVendor.directory?.address)}
+              {detail("Login Status", selectedVendor.account_id === undefined ? "No login account" : selectedVendor.login_active ? "Active" : "Disabled")}
+              {detail("Added", selectedVendor.created_at ? String(selectedVendor.created_at).slice(0, 10) : "")}
             </div>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
