@@ -62,18 +62,21 @@ export default function AdminOnboarding({ onSuccess }: AdminOnboardingProps) {
       .finally(() => setLoadingPlans(false));
   }, []);
 
-  // Compute expiry date
-  const expiryDate = new Date(new Date(startDate).getTime() + durationMonths * 30 * 86400000)
-    .toISOString()
-    .slice(0, 10);
+  // Compute expiry date safely
+  const parsedStart = new Date(startDate);
+  const expiryDate = Number.isNaN(parsedStart.getTime())
+    ? ""
+    : new Date(parsedStart.getTime() + durationMonths * 30 * 86400000)
+        .toISOString()
+        .slice(0, 10);
 
   const handleValidateIdentifiers = async () => {
     if (!cin.trim() && !gstin.trim()) return;
     setValidating(true);
     try {
       const res = await validateIdentifiers(cin.trim(), gstin.trim());
-      setCinValidation(res.cin);
-      setGstValidation(res.gstin);
+      setCinValidation(res?.cin ?? {});
+      setGstValidation(res?.gstin ?? {});
     } catch {
       // Ignore network errors
     } finally {
