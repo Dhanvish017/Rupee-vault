@@ -6,10 +6,12 @@ const crypto = require('crypto');
 const { db } = require('../db');
 const { authenticate, JWT_SECRET } = require('../middleware/auth');
 const { renderCaptchaPngBase64 } = require('../utils/captchaPng');
+const { sendOtpEmail, isLocalDemoAddress } = require('../utils/mailer');
 
-// In-memory captchas & MFA tokens
+// In-memory captchas, MFA tokens & password-reset tokens
 const captchas = new Map();
 const mfaTokens = new Map();
+const resetTokens = new Map();
 
 const CAPTCHA_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -33,7 +35,7 @@ router.get('/captcha', (req, res) => {
 });
 
 // POST /api/auth/login
-router.post('/login', (req, res) => {
+router.post('/login', async (req, res) => {
   const username = (req.body.username || req.body.email || '').trim().toLowerCase();
   const password = req.body.password || '';
   const captchaId = (req.body.captcha_id || '').trim();
@@ -65,12 +67,24 @@ router.post('/login', (req, res) => {
     return res.status(401).json({ detail: 'Incorrect email or password.' });
   }
 
-  // Issue MFA token
+  // Issue MFA token and send 6-digit OTP via SMTP (or console for .local)
   const mfaToken = crypto.randomUUID();
-  const demoCode = '123456';
+  const otpCode = String(crypto.randomInt(100000, 1000000));
+  const localDemo = isLocalDemoAddress(user.email);
+
+  let deliveryMode = 'console';
+  try {
+    const delivery = await sendOtpEmail({ to: user.email, code: otpCode, purpose: 'signin' });
+    deliveryMode = delivery.deliveryMode;
+  } catch (err) {
+    console.error('[OTP:signin] SMTP delivery failed:', err.message);
+    return res.status(502).json({ detail: 'Could not send verification email. Please check SMTP configuration.' });
+  }
+
   mfaTokens.set(mfaToken, {
     userId: user.id,
-    code: demoCode,
+    code: otpCode,
+    localDemo,
     expires: Date.now() + 10 * 60 * 1000
   });
 
@@ -81,8 +95,8 @@ router.post('/login', (req, res) => {
     mfa_required: true,
     mfa_token: mfaToken,
     email_hint: emailHint,
-    delivery_mode: 'email',
-    demo_code: demoCode
+    delivery_mode: deliveryMode,
+    demo_code: localDemo ? otpCode : null
   });
 });
 
@@ -99,8 +113,9 @@ router.post('/mfa', (req, res) => {
     return res.status(400).json({ detail: 'Verification code expired.' });
   }
 
-  // Allow standard demo code '123456' or generated code
-  if (code !== session.code && code !== '123456') {
+  const submitted = String(code || '').trim();
+  const matches = submitted === session.code || (session.localDemo && submitted === '123456');
+  if (!matches) {
     return res.status(400).json({ detail: 'Incorrect verification code.' });
   }
 
@@ -128,18 +143,33 @@ router.post('/mfa', (req, res) => {
 });
 
 // POST /api/auth/mfa/resend
-router.post('/mfa/resend', (req, res) => {
+router.post('/mfa/resend', async (req, res) => {
   const { mfa_token } = req.body;
   if (!mfa_token || !mfaTokens.has(mfa_token)) {
     return res.status(400).json({ detail: 'Session expired. Please sign in again.' });
   }
   const session = mfaTokens.get(mfa_token);
   const user = db.prepare('SELECT email FROM users WHERE id = ?').get(session.userId);
+  if (!user) {
+    return res.status(400).json({ detail: 'Session expired. Please sign in again.' });
+  }
+
+  const newCode = String(crypto.randomInt(100000, 1000000));
+  let deliveryMode = 'console';
+  try {
+    const delivery = await sendOtpEmail({ to: user.email, code: newCode, purpose: 'signin' });
+    deliveryMode = delivery.deliveryMode;
+  } catch (err) {
+    console.error('[OTP:resend] SMTP delivery failed:', err.message);
+    return res.status(502).json({ detail: 'Could not resend verification email. Please try again.' });
+  }
+
+  session.code = newCode;
   session.expires = Date.now() + 10 * 60 * 1000;
   const parts = user.email.split('@');
   res.json({
     email_hint: `${parts[0].slice(0, 2)}***@${parts[1]}`,
-    delivery_mode: 'email'
+    delivery_mode: deliveryMode
   });
 });
 
@@ -168,18 +198,52 @@ router.post('/logout', (req, res) => {
 });
 
 // POST /api/auth/password-reset/request
-router.post('/password-reset/request', (req, res) => {
+router.post('/password-reset/request', async (req, res) => {
+  const email = (req.body.email || '').trim().toLowerCase();
+  const user = db.prepare('SELECT id, email, is_active FROM users WHERE LOWER(email) = ?').get(email);
+  if (user && user.is_active) {
+    const code = String(crypto.randomInt(100000, 1000000));
+    resetTokens.set(email, {
+      code,
+      localDemo: isLocalDemoAddress(email),
+      expires: Date.now() + 10 * 60 * 1000
+    });
+    try {
+      await sendOtpEmail({ to: user.email, code, purpose: 'password_reset' });
+    } catch (err) {
+      console.error('[OTP:password_reset] SMTP delivery failed:', err.message);
+      return res.status(502).json({ detail: 'Could not send reset code email. Please try again.' });
+    }
+  }
   res.json({ ok: true, message: 'Password reset code has been sent if the email exists.' });
 });
 
 // POST /api/auth/password-reset/confirm
 router.post('/password-reset/confirm', (req, res) => {
-  const { email, password } = req.body;
-  if (email && password) {
-    const hash = bcrypt.hashSync(password, 10);
-    db.prepare('UPDATE users SET password_hash = ?, provisioned_password = ? WHERE LOWER(email) = ?')
-      .run(hash, password, email.trim().toLowerCase());
+  const email = (req.body.email || '').trim().toLowerCase();
+  const code = String(req.body.code || '').trim();
+  const password = req.body.password || '';
+
+  const entry = resetTokens.get(email);
+  if (!entry || Date.now() > entry.expires) {
+    resetTokens.delete(email);
+    return res.status(400).json({ detail: 'Reset code expired or invalid. Please request a new code.' });
   }
+  const matches = code === entry.code || (entry.localDemo && code === '123456');
+  if (!matches) {
+    return res.status(400).json({ detail: 'Incorrect reset code.' });
+  }
+
+  resetTokens.delete(email);
+
+  if (!password || password.length < 12) {
+    return res.status(400).json({ detail: 'Password must be at least 12 characters.' });
+  }
+
+  const hash = bcrypt.hashSync(password, 10);
+  db.prepare('UPDATE users SET password_hash = ?, provisioned_password = ? WHERE LOWER(email) = ?')
+    .run(hash, password, email);
+
   res.json({ ok: true, message: 'Password has been updated. You can now sign in.' });
 });
 
