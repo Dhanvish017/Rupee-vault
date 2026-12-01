@@ -4,6 +4,8 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { db } = require('../db');
 const { authenticate } = require('../middleware/auth');
+const { upsertEmployeeBeneficiary, serializeBeneficiary, syncOrgEmployees } = require('../services/employeeSync');
+const { registerBeneficiaryInRazorpayX } = require('./payroll');
 
 router.use(authenticate);
 
@@ -145,38 +147,116 @@ router.delete('/departments/:id', (req, res) => {
 // GET /api/organization/employees
 router.get('/employees', (req, res) => {
   const orgId = req.user.organization_id || 1;
+  syncOrgEmployees(orgId);
   const users = db.prepare("SELECT * FROM users WHERE organization_id = ? AND role = 'employee'").all(orgId);
+  const benRows = db.prepare('SELECT * FROM employee_beneficiaries WHERE organization_id = ?').all(orgId);
+  const benByEmail = new Map(benRows.map((b) => [String(b.email).toLowerCase(), serializeBeneficiary(b)]));
 
   res.json({
-    employees: users.map(u => ({
-      id: String(u.id),
-      employee_id: `EMP-${u.id.toString().padStart(4, '0')}`,
-      name: u.full_name,
-      email: u.email,
-      phone: u.phone || '+91-9876543210',
-      department_name: u.department_name || 'Engineering',
-      designation: u.designation || 'Engineer',
-      status: u.is_active ? 'active' : 'disabled',
-      corporate_allowance_paise: 3000000,
-      corporate_spent_paise: 540000,
-      created_at: u.created_at
-    }))
+    employees: users.map(u => {
+      const ben = benByEmail.get(String(u.email).toLowerCase()) || null;
+      return {
+        id: String(u.id),
+        employee_id: `EMP-${u.id.toString().padStart(4, '0')}`,
+        name: u.full_name,
+        email: u.email,
+        phone: u.phone || '+91-9876543210',
+        department_name: u.department_name || 'Engineering',
+        designation: u.designation || 'Engineer',
+        status: u.is_active ? 'active' : 'disabled',
+        corporate_allowance_paise: 3000000,
+        corporate_spent_paise: 540000,
+        created_at: u.created_at,
+        beneficiary_id: ben ? ben.id : null,
+        salary_paise: ben ? ben.salary_paise : 0,
+        account_number_masked: ben ? ben.account_number_masked : '',
+        ifsc_code: ben ? ben.ifsc_code : '',
+        bank_name: ben ? ben.bank_name : '',
+        razorpay_contact_id: ben ? ben.razorpay_contact_id : null,
+        razorpay_fund_account_id: ben ? ben.razorpay_fund_account_id : null,
+        registration_status: ben ? ben.registration_status : 'needs_bank_details',
+        registration_error: ben ? ben.registration_error : null
+      };
+    })
   });
 });
 
 // POST /api/organization/employees
-router.post('/employees', (req, res) => {
+router.post('/employees', async (req, res) => {
   const orgId = req.user.organization_id || 1;
-  const { name, email, phone, designation, department_name, password } = req.body;
+  const {
+    name,
+    email,
+    phone,
+    designation,
+    department_name,
+    password,
+    employee_id,
+    account_number,
+    ifsc_code,
+    bank_name,
+    account_holder_name,
+    register_beneficiary
+  } = req.body;
+
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !name) {
+    return res.status(400).json({ detail: 'Name and email are required.' });
+  }
+
+  const existingUser = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+  if (existingUser) {
+    return res.status(409).json({ detail: `An account with email ${cleanEmail} already exists.` });
+  }
+
   const pass = password || 'EmpDemoPass123!';
   const hash = bcrypt.hashSync(pass, 10);
 
   const result = db.prepare(`
     INSERT INTO users (email, full_name, password_hash, provisioned_password, role, organization_id, phone, designation, department_name)
     VALUES (?, ?, ?, ?, 'employee', ?, ?, ?, ?)
-  `).run(email.trim().toLowerCase(), name, hash, pass, orgId, phone, designation, department_name);
+  `).run(cleanEmail, name, hash, pass, orgId, phone, designation, department_name);
 
-  res.json({ success: true, id: String(result.lastInsertRowid), message: 'Employee added successfully' });
+  const userId = result.lastInsertRowid;
+  let beneficiary = null;
+  let beneficiaryError = null;
+
+  const cleanAcct = String(account_number || '').replace(/\s+/g, '');
+  const cleanIfsc = String(ifsc_code || '').trim().toUpperCase();
+  const cleanBank = String(bank_name || '').trim();
+
+  if (cleanAcct && cleanIfsc && cleanBank) {
+    try {
+      beneficiary = upsertEmployeeBeneficiary(orgId, {
+        user_id: userId,
+        serial_no: employee_id || `EMP-${String(userId).padStart(4, '0')}`,
+        full_name: name,
+        email: cleanEmail,
+        phone,
+        department: department_name,
+        designation,
+        account_holder_name: account_holder_name || name,
+        account_number: cleanAcct,
+        ifsc_code: cleanIfsc,
+        bank_name: cleanBank
+      });
+      if (register_beneficiary) {
+        const reg = await registerBeneficiaryInRazorpayX(orgId, beneficiary.id);
+        beneficiary = reg.beneficiary;
+      }
+    } catch (err) {
+      beneficiaryError = err.message;
+    }
+  }
+
+  res.json({
+    success: true,
+    id: String(userId),
+    message: beneficiaryError
+      ? `Employee created, but RazorpayX registration note: ${beneficiaryError}`
+      : 'Employee added successfully',
+    beneficiary
+  });
 });
 
 // PUT /api/organization/employees/:id

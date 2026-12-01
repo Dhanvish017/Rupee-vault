@@ -3,6 +3,7 @@ import { DESIGNATION_SALARY_RUPEES, type EmployeeDesignation } from "../../data/
 import { employees } from "../../lib/stores";
 import { inr } from "../../data/subscriptions";
 import { lookupIfsc } from "../../lib/utilityApis";
+import { registerPayrollBeneficiary } from "../../lib/payroll";
 import { Field, SelectField, ServiceHeader } from "./shared";
 
 const designationOptions = [
@@ -41,6 +42,8 @@ export function EmployeeForm({ onClose }: { onClose: () => void }) {
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [registerWithRazorpay, setRegisterWithRazorpay] = useState(true);
+  const [savedRecordId, setSavedRecordId] = useState<string | null>(null);
   const [lookingUpIfsc, setLookingUpIfsc] = useState(false);
   const [ifscBranch, setIfscBranch] = useState<string | null>(null);
 
@@ -78,20 +81,29 @@ export function EmployeeForm({ onClose }: { onClose: () => void }) {
     setSaveError(null);
     setSaving(true);
     try {
-      await employees.add({
-        name: form.name.trim(),
-        empId: form.serialNo.trim(),
-        serialNo: form.serialNo.trim(),
-        role: form.department.trim(),
-        department: form.department.trim(),
-        designation,
-        upi: "",
-        accountNumber: form.accountNumber.trim(),
-        ifsc: form.ifsc.trim().toUpperCase(),
-        bankName: form.bankName.trim(),
-        email: form.email.trim().toLowerCase(),
-        salaryPaise: DESIGNATION_SALARY_RUPEES[designation] * 100,
-      });
+      let recordId = savedRecordId;
+      if (!recordId) {
+        const added = await employees.add({
+          name: form.name.trim(),
+          empId: form.serialNo.trim(),
+          serialNo: form.serialNo.trim(),
+          role: form.department.trim(),
+          department: form.department.trim(),
+          designation,
+          upi: "",
+          accountNumber: form.accountNumber.trim(),
+          ifsc: form.ifsc.trim().toUpperCase(),
+          bankName: form.bankName.trim(),
+          email: form.email.trim().toLowerCase(),
+          salaryPaise: DESIGNATION_SALARY_RUPEES[designation] * 100,
+        });
+        recordId = added.id;
+        setSavedRecordId(recordId);
+      }
+
+      if (registerWithRazorpay && recordId) {
+        await registerPayrollBeneficiary(recordId);
+      }
       onClose();
     } catch (e) {
       setSaveError((e as Error).message);
@@ -102,8 +114,11 @@ export function EmployeeForm({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="screen screen--subs">
-      <ServiceHeader title="Add an employee" sub="Payroll & allowances" onBack={onClose} />
+      <ServiceHeader title="Add an employee" sub="Payroll & RazorpayX Beneficiary · TEST MODE" onBack={onClose} />
       <main className="cat-body subs-body">
+        <p className="callout" role="status">
+          <strong>🧪 TEST MODE:</strong> Bank numbers are encrypted (AES-256) in SQLite. Enabling beneficiary registration creates a RazorpayX Test Contact and Bank Fund Account.
+        </p>
         <div className="prof-form">
           <Field label="Sl No." value={form.serialNo} onChange={(v) => setForm({ ...form, serialNo: v })} error={error("serialNo", "Enter a unique serial number")} maxLength={20} />
           <Field label="Name" value={form.name} onChange={(v) => setForm({ ...form, name: v })} error={error("name", "Enter the employee's name")} maxLength={100} />
@@ -141,8 +156,21 @@ export function EmployeeForm({ onClose }: { onClose: () => void }) {
             hint={ifscBranch ? "Auto-detected from IFSC" : undefined}
           />
           <Field label="Email ID" value={form.email} onChange={(v) => setForm({ ...form, email: v })} error={error("email", "Enter a valid email address")} maxLength={254} />
+          <label className="subs-row" style={{ cursor: "pointer", padding: "10px 12px" }}>
+            <input
+              type="checkbox"
+              checked={registerWithRazorpay}
+              onChange={(e) => setRegisterWithRazorpay(e.target.checked)}
+            />
+            <span className="subs-row__text">
+              <span className="subs-row__name">Register as RazorpayX Beneficiary (Test Mode)</span>
+              <span className="subs-row__sub">Creates Contact ID & Bank Fund Account ID immediately</span>
+            </span>
+          </label>
           {saveError && <p className="callout callout--warn" role="alert">{saveError}</p>}
-          <button type="button" className="btn btn--primary" disabled={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save employee"}</button>
+          <button type="button" className="btn btn--primary" disabled={saving} onClick={() => void save()}>
+            {saving ? "Saving & registering…" : registerWithRazorpay ? "Save & register beneficiary" : "Save employee"}
+          </button>
         </div>
       </main>
     </div>

@@ -3,6 +3,7 @@ const router = express.Router();
 const bcrypt = require('bcryptjs');
 const { db } = require('../db');
 const { authenticate } = require('../middleware/auth');
+const { syncCompanyEmployeeRecord, syncOrgEmployees } = require('../services/employeeSync');
 
 router.use(authenticate);
 
@@ -52,6 +53,7 @@ router.get('/data', (req, res) => {
   }
 
   const orgId = req.user.organization_id;
+  syncOrgEmployees(orgId);
   const org = db.prepare('SELECT * FROM organizations WHERE id = ?').get(orgId);
   if (!org) {
     return res.status(404).json({ detail: 'Organization not found' });
@@ -83,7 +85,10 @@ router.get('/data', (req, res) => {
 router.put('/data/:collection/:id', (req, res) => {
   const orgId = req.user.organization_id || 1;
   const { collection, id } = req.params;
-  const record = req.body.record || req.body;
+  let record = req.body.record || req.body;
+  if (collection === 'employees') {
+    record = syncCompanyEmployeeRecord(orgId, id, record);
+  }
   const saved = putRecord(orgId, collection, id, record);
   res.json({ record: saved });
 });
@@ -130,7 +135,11 @@ router.post('/data/employees/import', (req, res) => {
   const orgId = req.user.organization_id || 1;
   const { employees } = req.body;
   if (Array.isArray(employees)) {
-    employees.forEach(e => putRecord(orgId, 'employees', e.id || e.employeeId || Math.random().toString(36).slice(2), e));
+    employees.forEach(e => {
+      const recId = e.id || e.employeeId || Math.random().toString(36).slice(2);
+      const masked = syncCompanyEmployeeRecord(orgId, recId, e);
+      putRecord(orgId, 'employees', recId, masked);
+    });
   }
   res.json({ insertedCount: employees ? employees.length : 0 });
 });

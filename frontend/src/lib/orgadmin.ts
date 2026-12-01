@@ -46,6 +46,15 @@ export interface OrgEmployee {
   corporate_allowance_paise: number;
   corporate_spent_paise: number;
   created_at: string;
+  beneficiary_id?: number | null;
+  salary_paise?: number;
+  account_number_masked?: string;
+  ifsc_code?: string;
+  bank_name?: string;
+  razorpay_contact_id?: string | null;
+  razorpay_fund_account_id?: string | null;
+  registration_status?: "registered" | "pending" | "failed" | "needs_bank_details";
+  registration_error?: string | null;
 }
 
 export interface OrgFinanceProfile {
@@ -210,8 +219,15 @@ export async function fetchOrgEmployees() {
   return apiRequest<{ employees: OrgEmployee[] }>("/api/organization/employees");
 }
 
-export async function createOrgEmployee(payload: Partial<OrgEmployee> & { password?: string }) {
-  return apiRequest<{ success: boolean; id: string; message: string }>("/api/organization/employees", {
+export async function createOrgEmployee(
+  payload: Partial<OrgEmployee> & {
+    password?: string;
+    account_number?: string;
+    account_holder_name?: string;
+    register_beneficiary?: boolean;
+  }
+) {
+  return apiRequest<{ success: boolean; id: string; message: string; beneficiary?: any }>("/api/organization/employees", {
     method: "POST",
     body: JSON.stringify(payload),
   });

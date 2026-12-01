@@ -1,4 +1,6 @@
 import { useState, useEffect, type FormEvent } from "react";
+import { DESIGNATION_SALARY_RUPEES } from "../../../../data/services";
+import { registerPayrollBeneficiary } from "../../../../lib/payroll";
 import {
   fetchOrgEmployees,
   createOrgEmployee,
@@ -36,9 +38,17 @@ export default function OrgEmployees() {
     gender: "Male",
     address: "",
     password: "",
+    account_number: "",
+    ifsc_code: "",
+    bank_name: "",
+    register_beneficiary: true,
   });
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [registeringBenEmp, setRegisteringBenEmp] = useState<OrgEmployee | null>(null);
+  const [benForm, setBenForm] = useState({ account_number: "", ifsc_code: "", bank_name: "", designation: "E1" });
+  const [benActionMsg, setBenActionMsg] = useState<string | null>(null);
+  const [benBusyId, setBenBusyId] = useState<string | null>(null);
 
   const loadData = async () => {
     try {
@@ -84,6 +94,10 @@ export default function OrgEmployees() {
         gender: "Male",
         address: "",
         password: "",
+        account_number: "",
+        ifsc_code: "",
+        bank_name: "",
+        register_beneficiary: true,
       });
       await loadData();
     } catch (err) {
@@ -121,6 +135,52 @@ export default function OrgEmployees() {
     await loadData();
   };
 
+  const handleRegisterExisting = async (emp: OrgEmployee) => {
+    if (emp.beneficiary_id && emp.registration_status !== "needs_bank_details") {
+      setBenBusyId(emp.id);
+      setBenActionMsg(null);
+      try {
+        await registerPayrollBeneficiary(emp.beneficiary_id);
+        await loadData();
+      } catch (err) {
+        setBenActionMsg((err as Error).message);
+      } finally {
+        setBenBusyId(null);
+      }
+      return;
+    }
+    setRegisteringBenEmp(emp);
+    setBenForm({
+      account_number: "",
+      ifsc_code: emp.ifsc_code || "",
+      bank_name: emp.bank_name || "",
+      designation: emp.designation && emp.designation in DESIGNATION_SALARY_RUPEES ? emp.designation : "E1",
+    });
+    setBenActionMsg(null);
+  };
+
+  const handleBeneficiaryModalSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!registeringBenEmp) return;
+    setSubmitting(true);
+    setBenActionMsg(null);
+    try {
+      await registerPayrollBeneficiary(`user:${registeringBenEmp.id}`, {
+        user_id: Number(registeringBenEmp.id),
+        account_number: benForm.account_number.trim(),
+        ifsc_code: benForm.ifsc_code.trim().toUpperCase(),
+        bank_name: benForm.bank_name.trim(),
+        designation: benForm.designation,
+      });
+      setRegisteringBenEmp(null);
+      await loadData();
+    } catch (err) {
+      setBenActionMsg((err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const filtered = employees.filter((e) =>
     e.name.toLowerCase().includes(search.toLowerCase()) ||
     e.email.toLowerCase().includes(search.toLowerCase()) ||
@@ -131,8 +191,21 @@ export default function OrgEmployees() {
   return (
     <div className="org-employees">
       <div className="admin-overview__header" style={{ marginBottom: "1.5rem" }}>
-        <div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <h1>Employee Management</h1>
+          <span
+            style={{
+              background: "#fef3c7",
+              color: "#92400e",
+              border: "1px solid #f59e0b",
+              padding: "3px 10px",
+              borderRadius: 999,
+              fontSize: 12,
+              fontWeight: 700,
+            }}
+          >
+            RAZORPAYX TEST MODE
+          </span>
         </div>
         <button
           type="button"
@@ -142,6 +215,12 @@ export default function OrgEmployees() {
           ➕ Add Employee
         </button>
       </div>
+
+      {benActionMsg && (
+        <div className="callout callout--warn" role="alert" style={{ marginBottom: "1rem" }}>
+          <span>{benActionMsg}</span>
+        </div>
+      )}
 
       {loadError && (
         <div className="callout callout--warn" role="alert" style={{ marginBottom: "1rem" }}>
@@ -174,6 +253,7 @@ export default function OrgEmployees() {
                   <th style={{ padding: "12px 16px" }}>Name / Email</th>
                   <th style={{ padding: "12px 16px" }}>Department</th>
                   <th style={{ padding: "12px 16px" }}>Designation</th>
+                  <th style={{ padding: "12px 16px" }}>RazorpayX Beneficiary</th>
                   <th style={{ padding: "12px 16px" }}>Status</th>
                   <th style={{ padding: "12px 16px", textAlign: "right" }}>Actions</th>
                 </tr>
@@ -193,6 +273,35 @@ export default function OrgEmployees() {
                     </td>
                     <td data-label="Designation" style={{ padding: "12px 16px", fontSize: 13, fontWeight: 500 }}>
                       {emp.designation || "Staff"}
+                    </td>
+                    <td data-label="RazorpayX Beneficiary" style={{ padding: "12px 16px", fontSize: 12 }}>
+                      {emp.registration_status === "registered" && emp.razorpay_fund_account_id ? (
+                        <div>
+                          <span style={{ background: "#d1fae5", color: "#065f46", padding: "2px 8px", borderRadius: 10, fontWeight: 700 }}>
+                            ✓ Registered
+                          </span>
+                          <div style={{ color: "#64748b", marginTop: 4, fontFamily: "monospace", fontSize: 11 }}>
+                            {emp.account_number_masked} · {emp.ifsc_code}
+                          </div>
+                          <div style={{ color: "#475569", fontFamily: "monospace", fontSize: 11 }}>
+                            {emp.razorpay_fund_account_id}
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="admin-btn admin-btn--secondary"
+                          style={{ padding: "4px 8px", fontSize: "0.75rem" }}
+                          disabled={benBusyId === emp.id}
+                          onClick={() => void handleRegisterExisting(emp)}
+                        >
+                          {benBusyId === emp.id
+                            ? "Registering…"
+                            : emp.beneficiary_id
+                              ? "Register Beneficiary"
+                              : "+ Add Bank & Register"}
+                        </button>
+                      )}
                     </td>
                     <td data-label="Status" style={{ padding: "12px 16px" }}>
                       <span
@@ -368,6 +477,48 @@ export default function OrgEmployees() {
                     onChange={(e) => setFormData({ ...formData, password: e.target.value })}
                   />
                 </div>
+                <div className="admin-field">
+                  <label>Bank Account Number (optional, encrypted)</label>
+                  <input
+                    type="text"
+                    className="admin-input"
+                    placeholder="9–18 digits for Salary Payouts"
+                    maxLength={18}
+                    value={formData.account_number}
+                    onChange={(e) => setFormData({ ...formData, account_number: e.target.value })}
+                  />
+                </div>
+                <div className="admin-field">
+                  <label>IFSC Code</label>
+                  <input
+                    type="text"
+                    className="admin-input"
+                    placeholder="e.g. HDFC0001234"
+                    maxLength={11}
+                    value={formData.ifsc_code}
+                    onChange={(e) => setFormData({ ...formData, ifsc_code: e.target.value.toUpperCase() })}
+                  />
+                </div>
+                <div className="admin-field">
+                  <label>Bank Name</label>
+                  <input
+                    type="text"
+                    className="admin-input"
+                    placeholder="e.g. HDFC Bank"
+                    value={formData.bank_name}
+                    onChange={(e) => setFormData({ ...formData, bank_name: e.target.value })}
+                  />
+                </div>
+                <div className="admin-field" style={{ display: "flex", alignItems: "center", paddingTop: 22 }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={formData.register_beneficiary}
+                      onChange={(e) => setFormData({ ...formData, register_beneficiary: e.target.checked })}
+                    />
+                    <span>Register as RazorpayX Beneficiary (Test Mode)</span>
+                  </label>
+                </div>
               </div>
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 20 }}>
@@ -479,6 +630,85 @@ export default function OrgEmployees() {
                 {resetSuccess ? "✓ Copied!" : "Copy & Close"}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Register RazorpayX Beneficiary Modal */}
+      {registeringBenEmp && (
+        <div className="admin-modal-overlay" onClick={() => setRegisteringBenEmp(null)}>
+          <div className="admin-modal" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <h3>🏦 Register RazorpayX Beneficiary</h3>
+            <p className="admin-modal__sub">
+              {registeringBenEmp.name} ({registeringBenEmp.email}) · <strong>TEST MODE</strong>
+            </p>
+            {benActionMsg && (
+              <div className="callout callout--warn" style={{ marginBottom: 12 }}>
+                {benActionMsg}
+              </div>
+            )}
+            <form onSubmit={handleBeneficiaryModalSubmit}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div className="admin-field">
+                  <label>Salary Grade / Designation *</label>
+                  <select
+                    className="admin-input"
+                    value={benForm.designation}
+                    onChange={(e) => setBenForm({ ...benForm, designation: e.target.value })}
+                  >
+                    {Object.entries(DESIGNATION_SALARY_RUPEES).map(([code, rs]) => (
+                      <option key={code} value={code}>
+                        {code} — ₹{rs.toLocaleString("en-IN")} / month
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="admin-field">
+                  <label>Bank Account Number *</label>
+                  <input
+                    type="text"
+                    className="admin-input"
+                    required
+                    minLength={9}
+                    maxLength={18}
+                    placeholder="9–18 digits"
+                    value={benForm.account_number}
+                    onChange={(e) => setBenForm({ ...benForm, account_number: e.target.value })}
+                  />
+                </div>
+                <div className="admin-field">
+                  <label>IFSC Code *</label>
+                  <input
+                    type="text"
+                    className="admin-input"
+                    required
+                    maxLength={11}
+                    placeholder="HDFC0001234"
+                    value={benForm.ifsc_code}
+                    onChange={(e) => setBenForm({ ...benForm, ifsc_code: e.target.value.toUpperCase() })}
+                  />
+                </div>
+                <div className="admin-field">
+                  <label>Bank Name *</label>
+                  <input
+                    type="text"
+                    className="admin-input"
+                    required
+                    placeholder="HDFC Bank"
+                    value={benForm.bank_name}
+                    onChange={(e) => setBenForm({ ...benForm, bank_name: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 18 }}>
+                <button type="button" className="admin-btn admin-btn--secondary" onClick={() => setRegisteringBenEmp(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="admin-btn admin-btn--primary" disabled={submitting}>
+                  {submitting ? "Registering…" : "Save & Register Beneficiary"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

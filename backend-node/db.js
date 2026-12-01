@@ -123,6 +123,105 @@ db.exec(`
     details TEXT,
     created_at TEXT DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS employee_beneficiaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id INTEGER NOT NULL,
+    user_id INTEGER,
+    company_employee_id TEXT,
+    serial_no TEXT,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    phone TEXT,
+    department TEXT,
+    designation TEXT NOT NULL,
+    salary_paise INTEGER NOT NULL DEFAULT 0,
+    account_holder_name TEXT NOT NULL,
+    account_number_enc TEXT NOT NULL,
+    account_last4 TEXT NOT NULL,
+    ifsc_code TEXT NOT NULL,
+    bank_name TEXT NOT NULL,
+    razorpay_contact_id TEXT,
+    razorpay_fund_account_id TEXT,
+    registration_status TEXT NOT NULL DEFAULT 'pending',
+    registration_error TEXT,
+    registered_at TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (organization_id) REFERENCES organizations(id),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  );
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_emp_ben_org_email
+    ON employee_beneficiaries(organization_id, email);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_emp_ben_org_company_id
+    ON employee_beneficiaries(organization_id, company_employee_id)
+    WHERE company_employee_id IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS payroll_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_code TEXT UNIQUE NOT NULL,
+    organization_id INTEGER NOT NULL,
+    created_by_user_id INTEGER,
+    payroll_month TEXT NOT NULL,
+    payout_mode TEXT NOT NULL DEFAULT 'IMPS',
+    environment TEXT NOT NULL DEFAULT 'test',
+    employee_count INTEGER NOT NULL DEFAULT 0,
+    total_amount_paise INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'draft',
+    notes TEXT,
+    executed_at TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (organization_id) REFERENCES organizations(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS payroll_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    payroll_run_id INTEGER NOT NULL,
+    organization_id INTEGER NOT NULL,
+    beneficiary_id INTEGER NOT NULL,
+    employee_name TEXT NOT NULL,
+    employee_email TEXT NOT NULL,
+    designation TEXT NOT NULL,
+    department TEXT,
+    salary_paise INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    account_last4 TEXT NOT NULL,
+    ifsc_code TEXT NOT NULL,
+    razorpay_contact_id TEXT,
+    razorpay_fund_account_id TEXT,
+    idempotency_key TEXT UNIQUE NOT NULL,
+    razorpay_payout_id TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    utr TEXT,
+    failure_reason TEXT,
+    raw_response_json TEXT,
+    initiated_at TEXT,
+    processed_at TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (payroll_run_id) REFERENCES payroll_runs(id),
+    FOREIGN KEY (organization_id) REFERENCES organizations(id),
+    FOREIGN KEY (beneficiary_id) REFERENCES employee_beneficiaries(id)
+  );
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_payroll_item_unique_emp
+    ON payroll_items(payroll_run_id, beneficiary_id);
+
+  CREATE TABLE IF NOT EXISTS payout_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id INTEGER,
+    payroll_run_id INTEGER,
+    payroll_item_id INTEGER,
+    razorpay_payout_id TEXT,
+    event_type TEXT NOT NULL,
+    status TEXT,
+    signature_verified INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+  );
 `);
 
 // Helper to seed users and org

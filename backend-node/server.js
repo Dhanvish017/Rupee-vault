@@ -10,11 +10,16 @@ const PORT = process.env.PORT || 8000;
 app.use(cors({
   origin: (origin, callback) => callback(null, true),
   credentials: true,
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Razorpay-Signature', 'X-Payout-Idempotency'],
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
 }));
 
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({
+  limit: '10mb',
+  verify: (req, res, buf) => {
+    req.rawBody = buf;
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Logging middleware
@@ -45,12 +50,17 @@ const companyRouter = require('./routes/company');
 const orgRouter = require('./routes/organization');
 const employeeRouter = require('./routes/employee');
 const paymentsRouter = require('./routes/payments');
+const { router: payrollRouter, webhookHandler: razorpayxWebhookHandler } = require('./routes/payroll');
+
+// Unauthenticated webhook receiver secured with HMAC-SHA256 signature verification
+app.post('/api/webhooks/razorpayx', razorpayxWebhookHandler);
 
 app.use('/api/auth', authRouter);
 app.use('/api/superadmin', superadminRouter);
 app.use('/api/company', companyRouter);
 app.use('/api/organization', orgRouter);
 app.use('/api/employee', employeeRouter);
+app.use('/api/payroll', payrollRouter);
 app.use('/api', adminRouter);
 app.use('/api', paymentsRouter);
 
