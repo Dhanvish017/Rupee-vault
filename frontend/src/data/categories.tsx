@@ -7,8 +7,6 @@ import {
   BuildingIcon,
   CateringIcon,
   CloudIcon,
-  PieIcon,
-  PlugIcon,
   ShieldSmallIcon,
   SoftwareIcon,
   WalletIcon,
@@ -36,8 +34,6 @@ export const CATEGORIES: Category[] = [
   { id: "track-expenses", label: "Track Expenses", icon: <BarsIcon />, serviceKeys: ["track_expenses"], quick: true },
   { id: "view-history", label: "View History", icon: <BookIcon />, serviceKeys: ["view_history"], quick: true },
   { id: "salary-details", label: "Salary Details", icon: <WalletIcon />, serviceKeys: ["salary_details"], quick: true },
-  { id: "utilities", label: "Utilities", icon: <PlugIcon />, serviceKeys: ["utilities"], quick: true },
-  { id: "reports", label: "Reports", icon: <PieIcon />, serviceKeys: ["reports"], quick: true },
   { id: "software", label: "Software Subscriptions", icon: <SoftwareIcon />, serviceKeys: ["software_subs"] },
   { id: "rent", label: "Office Rent", icon: <BuildingIcon />, serviceKeys: ["office_rent"] },
   { id: "electricity", label: "Electricity", icon: <BoltCircleIcon />, serviceKeys: ["electricity"] },
@@ -47,7 +43,6 @@ export const CATEGORIES: Category[] = [
   { id: "catering", label: "Catering", icon: <CateringIcon />, serviceKeys: ["catering"] },
   { id: "maintenance", label: "Office maintenance", icon: <WrenchIcon />, serviceKeys: ["office_maint"] },
   { id: "security", label: "Security/ Salary", icon: <ShieldSmallIcon />, serviceKeys: ["security_svcs", "salary"] },
-  { id: "budget", label: "Corporate Budget", icon: <WalletIcon />, serviceKeys: ["corporate_budget"] },
   { id: "cloud", label: "Cloud/ Azure", icon: <CloudIcon />, serviceKeys: ["cloud_azure"] },
 ];
 

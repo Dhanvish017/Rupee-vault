@@ -1,4 +1,5 @@
 import StatusBar from "../components/StatusBar";
+import AvatarMenu from "../components/AvatarMenu";
 import BottomNav, { type NavId } from "../components/BottomNav";
 import { CATEGORIES, HOME_VISIBLE_COUNT, type Category } from "../data/categories";
 import { spentInMonth, useLedger } from "../lib/ledger";
@@ -7,10 +8,7 @@ import { goTo } from "../lib/nav";
 import {
   ArrowRightIcon,
   ArrowUpIcon,
-  BarsIcon,
-  BellIcon,
   CheckIcon,
-  ChevronDownIcon,
   GearIcon,
   HamburgerMenuIcon,
 } from "../components/Icons";
@@ -33,6 +31,7 @@ interface HomeProps {
   onNavigate: (id: NavId) => void;
   onScan?: () => void;
   userName: string;
+  userEmail?: string;
   initials: string;
   company: string;
   categories?: Category[];
@@ -47,6 +46,7 @@ export default function Home({
   onNavigate,
   onScan,
   userName,
+  userEmail,
   initials,
   company,
   categories = CATEGORIES,
@@ -95,22 +95,22 @@ export default function Home({
             </div>
           </div>
           <div className="hero__right">
-            <button type="button" className="icon-btn" aria-label="Notifications" onClick={() => onNavigate("approval")}>
-              <BellIcon size={22} />
-            </button>
             <button type="button" className="icon-btn" aria-label="Settings" onClick={() => goTo("settings")}>
               <GearIcon size={22} />
             </button>
-            <button type="button" className="avatar" aria-label={`${userName} - company profile`} onClick={onOpenProfile}>
-              {initials}
-            </button>
+            <AvatarMenu
+              initials={initials}
+              name={userName}
+              email={userEmail}
+              onOpenProfile={onOpenProfile}
+              profileLabel="Company profile"
+              onLogout={onSignOut}
+              ariaLabel={`${userName} account menu`}
+            />
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 4 }}>
-          <button type="button" className="company" onClick={onOpenProfile}>
-            {company || "Add company details"} <ChevronDownIcon size={16} />
-          </button>
-          {onGoToOrgAdmin && (
+        {onGoToOrgAdmin && (
+          <div style={{ width: "100%", maxWidth: "var(--content-max)", margin: "6px auto 0", padding: "0 var(--gutter)" }}>
             <button
               type="button"
               onClick={onGoToOrgAdmin}
@@ -131,11 +131,8 @@ export default function Home({
             >
               <span>🏢</span> Org Admin Portal
             </button>
-          )}
-        </div>
-        <button type="button" className="hero__logout" onClick={onSignOut}>
-          Sign out
-        </button>
+          </div>
+        )}
       </header>
 
       <main className="home-body">
@@ -150,9 +147,6 @@ export default function Home({
                 </span>
               )}
             </div>
-          </div>
-          <div className="summary-card__icon">
-            <BarsIcon size={22} />
           </div>
         </section>
 

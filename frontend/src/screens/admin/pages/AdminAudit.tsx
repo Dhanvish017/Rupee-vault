@@ -119,12 +119,14 @@ export default function AdminAudit() {
               onChange={(e) => setSelectedAction(e.target.value)}
             >
               <option value="">All Actions</option>
-              <option value="org.onboard">Organization Onboarded</option>
-              <option value="org.status_change">Status Changed</option>
-              <option value="sub.renew">Subscription Renewed</option>
-              <option value="sub.change_plan">Plan Changed</option>
-              <option value="admin.password_reset">Admin Password Reset</option>
-              <option value="admin.toggle_status">Admin Status Toggle</option>
+              <option value="organization.onboarded">Organization Onboarded</option>
+              <option value="policy.created">Policy Created</option>
+              <option value="payment.paid">Payment Paid</option>
+              <option value="payment.create">Payment Created</option>
+              <option value="payment.approve">Payment Approved</option>
+              <option value="payment.reject">Payment Rejected</option>
+              <option value="payroll.run.created">Payroll Run Created</option>
+              <option value="api.payout.failed">Payout Failed</option>
             </select>
           </div>
         </div>
@@ -178,9 +180,13 @@ export default function AdminAudit() {
                         {log.user_email || "Super Admin"}
                       </td>
                       <td data-label="Entity" style={{ padding: "12px 16px", textTransform: "capitalize", color: "#64748b" }}>
-                        {log.entity_type} {log.entity_id ? `(${log.entity_id.slice(0, 6)}…)` : ""}
+                        {log.entity_type} {log.entity_id ? `(${log.entity_id})` : ""}
                       </td>
-                      <td data-label="Details" style={{ padding: "12px 16px", color: "#64748b", maxWidth: 300, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <td
+                        data-label="Details"
+                        title={detailsStr || undefined}
+                        style={{ padding: "12px 16px", color: "#64748b", maxWidth: 340, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                      >
                         {detailsStr || "—"}
                       </td>
                     </tr>

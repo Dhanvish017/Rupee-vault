@@ -1,195 +1,40 @@
 import { useState, useEffect } from "react";
 import {
+  BarsIcon,
+  BoltCircleIcon,
+  BookIcon,
+  BroomIcon,
+  BuildingIcon,
+  CateringIcon,
+  CloudIcon,
+  ShieldSmallIcon,
+  SoftwareIcon,
+  WalletIcon,
+  WaterIcon,
+  WifiFilledIcon,
+  WrenchIcon,
+} from "../../../../components/Icons";
+import {
   fetchOrgServices,
   saveOrgServices,
   type OrgServiceItem,
 } from "../../../../lib/orgadmin";
 
-// Built-in styling and icons matched to the screenshot
-interface ServiceMeta {
-  bgColor: string;
-  iconColor: string;
-  icon: JSX.Element;
-}
-
-const SERVICES_META: Record<string, ServiceMeta> = {
-  software_subs: {
-    bgColor: "#e0f2fe",
-    iconColor: "#0284c7",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0284c7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-        <line x1="2" y1="20" x2="22" y2="20" />
-      </svg>
-    ),
-  },
-  office_rent: {
-    bgColor: "#dcfce7",
-    iconColor: "#16a34a",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="4" y="2" width="16" height="20" rx="2" />
-        <path d="M9 22v-4h6v4M8 6h.01M16 6h.01M8 10h.01M16 10h.01M8 14h.01M16 14h.01" />
-      </svg>
-    ),
-  },
-  electricity: {
-    bgColor: "#fef3c7",
-    iconColor: "#d97706",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d97706" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-      </svg>
-    ),
-  },
-  internet_wifi: {
-    bgColor: "#e0f2fe",
-    iconColor: "#2563eb",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01" />
-      </svg>
-    ),
-  },
-  drinking_water: {
-    bgColor: "#e0f2fe",
-    iconColor: "#0284c7",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0284c7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
-      </svg>
-    ),
-  },
-  housekeeping: {
-    bgColor: "#e0e7ff",
-    iconColor: "#4f46e5",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="m19 11-4-4M13.5 8.5l-8 8A2 2 0 0 0 5 18v2h2a2 2 0 0 0 1.5-.5l8-8M17 3l4 4" />
-        <path d="M3 21h4" />
-      </svg>
-    ),
-  },
-  catering: {
-    bgColor: "#f3e8ff",
-    iconColor: "#9333ea",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#9333ea" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M18 17H6a2 2 0 0 1-2-2 8 8 0 0 1 16 0 2 2 0 0 1-2 2zM12 7V4M10 4h4M4 20h16" />
-      </svg>
-    ),
-  },
-  office_maint: {
-    bgColor: "#e0f2fe",
-    iconColor: "#2563eb",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-      </svg>
-    ),
-  },
-  salary: {
-    bgColor: "#e0f2fe",
-    iconColor: "#2563eb",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-        <circle cx="9" cy="7" r="4" />
-        <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
-      </svg>
-    ),
-  },
-  cloud_azure: {
-    bgColor: "#e0f2fe",
-    iconColor: "#0284c7",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0284c7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
-      </svg>
-    ),
-  },
-  corporate_budget: {
-    bgColor: "#dcfce7",
-    iconColor: "#16a34a",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-        <polyline points="14 2 14 8 20 8" />
-        <line x1="16" y1="13" x2="8" y2="13" />
-        <line x1="16" y1="17" x2="8" y2="17" />
-        <line x1="10" y1="9" x2="8" y2="9" />
-      </svg>
-    ),
-  },
-  pay_bills: {
-    bgColor: "#fef3c7",
-    iconColor: "#d97706",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d97706" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="2" y="5" width="20" height="14" rx="2" />
-        <line x1="2" y1="10" x2="22" y2="10" />
-      </svg>
-    ),
-  },
-  track_expenses: {
-    bgColor: "#d1fae5",
-    iconColor: "#059669",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#059669" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <polyline points="23 6 13.5 15.5 8.5 10.5 1 18" />
-        <polyline points="17 6 23 6 23 12" />
-      </svg>
-    ),
-  },
-  view_history: {
-    bgColor: "#f1f5f9",
-    iconColor: "#475569",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#475569" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="12" cy="12" r="10" />
-        <polyline points="12 6 12 12 16 14" />
-      </svg>
-    ),
-  },
-  security_svcs: {
-    bgColor: "#fee2e2",
-    iconColor: "#dc2626",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#dc2626" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-      </svg>
-    ),
-  },
-  reports: {
-    bgColor: "#e0e7ff",
-    iconColor: "#4f46e5",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <line x1="18" y1="20" x2="18" y2="10" />
-        <line x1="12" y1="20" x2="12" y2="4" />
-        <line x1="6" y1="20" x2="6" y2="14" />
-      </svg>
-    ),
-  },
-  utilities: {
-    bgColor: "#fef3c7",
-    iconColor: "#d97706",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d97706" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-      </svg>
-    ),
-  },
-  salary_details: {
-    bgColor: "#ecfdf5",
-    iconColor: "#059669",
-    icon: (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#059669" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="2" y="7" width="20" height="14" rx="2" ry="2" />
-        <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
-      </svg>
-    ),
-  },
+const SERVICES_META: Record<string, JSX.Element> = {
+  pay_bills: <BoltCircleIcon size={28} />,
+  track_expenses: <BarsIcon size={28} />,
+  view_history: <BookIcon size={28} />,
+  salary_details: <WalletIcon size={28} />,
+  software_subs: <SoftwareIcon size={28} />,
+  office_rent: <BuildingIcon size={28} />,
+  electricity: <BoltCircleIcon size={28} />,
+  internet_wifi: <WifiFilledIcon size={28} />,
+  drinking_water: <WaterIcon size={28} />,
+  housekeeping: <BroomIcon size={28} />,
+  catering: <CateringIcon size={28} />,
+  office_maint: <WrenchIcon size={28} />,
+  security_svcs: <ShieldSmallIcon size={28} />,
+  cloud_azure: <CloudIcon size={28} />,
 };
 
 export default function OrgServices() {
@@ -206,11 +51,9 @@ export default function OrgServices() {
       const res = await fetchOrgServices();
       const found = Array.isArray(res.services) ? res.services : [];
       const orderKeys = Object.keys(SERVICES_META);
-      const sorted = [...found].sort((a, b) => {
-        const idxA = orderKeys.indexOf(a.service_key);
-        const idxB = orderKeys.indexOf(b.service_key);
-        return (idxA >= 0 ? idxA : 999) - (idxB >= 0 ? idxB : 999);
-      });
+      const sorted = found
+        .filter((s) => orderKeys.includes(s.service_key))
+        .sort((a, b) => orderKeys.indexOf(a.service_key) - orderKeys.indexOf(b.service_key));
       setServices(sorted);
     } catch (e) {
       // No silent hard-coded defaults: make the failure explicit and retryable.
@@ -349,15 +192,7 @@ export default function OrgServices() {
         }}
       >
         {services.map((svc) => {
-          const meta = SERVICES_META[svc.service_key] || {
-            bgColor: "#eff6ff",
-            iconColor: "#2563eb",
-            icon: (
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2">
-                <circle cx="12" cy="12" r="10" />
-              </svg>
-            ),
-          };
+          const iconEl = SERVICES_META[svc.service_key] || <BoltCircleIcon size={28} />;
           const isEnabled = svc.enabled === 1;
 
           return (
@@ -380,21 +215,19 @@ export default function OrgServices() {
               }}
               onClick={() => handleToggle(svc.service_key)}
             >
-              {/* Circular Icon Container */}
+              {/* Finance-matched Service Icon */}
               <div
                 style={{
-                  width: "48px",
-                  height: "48px",
-                  borderRadius: "50%",
-                  backgroundColor: meta.bgColor,
+                  width: "44px",
+                  height: "44px",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  marginBottom: "12px",
+                  marginBottom: "10px",
                   flexShrink: 0,
                 }}
               >
-                {meta.icon}
+                {iconEl}
               </div>
 
               {/* Service Label */}

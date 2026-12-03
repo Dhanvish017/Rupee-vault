@@ -14,7 +14,7 @@ export interface SuperAdminDashboardStats {
     platformActivityScore: number;
   };
   charts: {
-    onboardingTrends: Array<{ month: string; count: number }>;
+    onboardingTrends: Array<{ month: string; monthKey?: string; fullLabel?: string; count: number; cumulativeCount?: number }>;
     activeVsSuspended: { active: number; suspended: number; pending: number; expired: number };
     planDistribution: Array<{ plan: string; count: number }>;
     expiryTrends: Array<{ label: string; count: number }>;
@@ -295,3 +295,57 @@ export const downloadAuditLogsCsv = async (params?: { search?: string; action?: 
   link.click();
   URL.revokeObjectURL(link.href);
 };
+
+export interface SuperAdminTicketRecord {
+  id: string;
+  ticket_number: string;
+  company_id: string;
+  company_name: string;
+  subject: string;
+  category: string;
+  priority: "low" | "normal" | "high" | "critical" | string;
+  message: string;
+  status: "open" | "in_progress" | "resolved" | string;
+  user_email: string;
+  resolution_note: string;
+  resolved_by: string;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SuperAdminTicketsSummary {
+  total: number;
+  open: number;
+  in_progress: number;
+  resolved: number;
+}
+
+export const fetchPlatformTickets = (params?: {
+  status?: string;
+  priority?: string;
+  companyId?: string;
+  search?: string;
+}) => {
+  const query = new URLSearchParams();
+  if (params?.status) query.set("status", params.status);
+  if (params?.priority) query.set("priority", params.priority);
+  if (params?.companyId) query.set("companyId", params.companyId);
+  if (params?.search) query.set("search", params.search);
+  const qs = query.toString();
+  return apiRequest<{ tickets: SuperAdminTicketRecord[]; summary: SuperAdminTicketsSummary }>(
+    `/api/superadmin/tickets${qs ? `?${qs}` : ""}`
+  );
+};
+
+export const updatePlatformTicket = (
+  ticketId: string,
+  payload: { status: "open" | "in_progress" | "resolved"; resolution_note?: string }
+) =>
+  apiRequest<{ success: boolean; ticket: SuperAdminTicketRecord }>(
+    `/api/superadmin/tickets/${encodeURIComponent(ticketId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );

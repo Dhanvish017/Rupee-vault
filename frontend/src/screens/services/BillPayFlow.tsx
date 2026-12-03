@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { BoltCircleIcon, ChevronRightIcon, PlugIcon } from "../../components/Icons";
 import { markOf, type Biller } from "../../data/services";
 import { inr } from "../../data/subscriptions";
+import { apiFetch } from "../../lib/api/client";
+import { refreshCompanyData } from "../../lib/companyData";
 import { paymentsFor, useLedger, type PaymentRequest } from "../../lib/ledger";
 import { billers } from "../../lib/stores";
 import {
@@ -62,10 +64,105 @@ export default function BillPayFlow({ serviceId, onExit }: Props) {
       .catch((e: Error) => setBoardsError(e.message || "Electricity board list could not be loaded."));
   };
 
+  // Presentation demo: Razorpay Test Payment Link for Drinking Water
+  const DEFAULT_WATER_PLINK_ID = "plink_U6lTbMUWvpPlOj";
+  const [waterLinkInfo, setWaterLinkInfo] = useState<{
+    id: string;
+    amount: number;
+    status: string;
+    description: string;
+    short_url?: string;
+    test_url: string;
+  } | null>(null);
+  const [newLinkRupees, setNewLinkRupees] = useState("1000");
+  const [creatingWaterLink, setCreatingWaterLink] = useState(false);
+  const [waterLinkMsg, setWaterLinkMsg] = useState<string | null>(null);
+  const [checkingWaterLink, setCheckingWaterLink] = useState(false);
+
+  const activeWaterPlinkId = waterLinkInfo?.id || DEFAULT_WATER_PLINK_ID;
+  const activeWaterPlinkUrl = waterLinkInfo?.test_url || `https://razorpay.com/payment-link/${activeWaterPlinkId}/test`;
+
+  const loadWaterTestLink = () => {
+    void apiFetch<{
+      id: string;
+      amount: number;
+      status: string;
+      description: string;
+      short_url?: string;
+      test_url: string;
+    }>("/api/payments/water-demo-link")
+      .then(setWaterLinkInfo)
+      .catch(() => {});
+  };
+
   useEffect(() => {
     if (serviceId === "electricity") loadBoards();
+    if (serviceId === "water") loadWaterTestLink();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serviceId]);
+
+  const createFreshWaterTestLink = async () => {
+    const paiseVal = rupeesToPaise(newLinkRupees);
+    if (!Number.isFinite(paiseVal) || paiseVal < 100) {
+      setWaterLinkMsg("Enter a valid amount (minimum ₹1) to generate a new test payment link.");
+      return;
+    }
+    setCreatingWaterLink(true);
+    setWaterLinkMsg(null);
+    try {
+      const created = await apiFetch<{
+        id: string;
+        amount: number;
+        status: string;
+        description: string;
+        short_url?: string;
+        test_url: string;
+      }>("/api/payments/payment-links/create", {
+        method: "POST",
+        body: JSON.stringify({
+          amountPaise: paiseVal,
+          description: "Drinking Water Bill · Test Payment Demo",
+        }),
+      });
+      setWaterLinkInfo(created);
+      setWaterLinkMsg(`✓ Created new Razorpay Test Payment Link (${created.id}) for ${inr(created.amount)}. Click "Pay via Razorpay Test Link" to pay.`);
+    } catch (e) {
+      setWaterLinkMsg((e as Error).message || "Could not create a new test payment link.");
+    } finally {
+      setCreatingWaterLink(false);
+    }
+  };
+
+  const verifyWaterTestLink = async () => {
+    setCheckingWaterLink(true);
+    setWaterLinkMsg(null);
+    try {
+      const res = await apiFetch<{
+        verified: boolean;
+        status: string;
+        paymentId?: string;
+        message?: string;
+      }>(`/api/payments/payment-links/${encodeURIComponent(activeWaterPlinkId)}/verify`, {
+        method: "POST",
+        body: JSON.stringify({
+          serviceId: "water",
+          serviceLabel: "Drinking Water",
+          payeeName: "Drinking Water (Razorpay Test Link)",
+        }),
+      });
+      loadWaterTestLink();
+      if (res.verified) {
+        await refreshCompanyData();
+        setWaterLinkMsg(`✓ Payment verified on Razorpay (${res.paymentId}) and recorded in Payment History. Generate a new link below if you want to pay again.`);
+      } else {
+        setWaterLinkMsg(res.message || `Status is "${res.status}". Complete checkout in the Razorpay tab first, then click Verify.`);
+      }
+    } catch (e) {
+      setWaterLinkMsg((e as Error).message || "Could not verify payment link status.");
+    } finally {
+      setCheckingWaterLink(false);
+    }
+  };
 
   const now = new Date();
   const periods = [-2, -1, 0].map((o) => monthKey(new Date(now.getFullYear(), now.getMonth() + o, 1)));
@@ -310,6 +407,96 @@ export default function BillPayFlow({ serviceId, onExit }: Props) {
       <ServiceHeader title={cfg.title} onBack={onExit} />
       <main className="cat-body subs-body">
         <p className="subs-note" style={{ marginTop: 14 }}>{cfg.blurb}</p>
+        {serviceId === "water" && (
+          <section
+            className="live-bill-card"
+            aria-label="Razorpay Test Payment Link"
+            style={{ marginBottom: 14, border: "1px solid #c7d2fe", background: "#f8fafc" }}
+          >
+            <div className="live-bill-card__head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <span style={{ fontWeight: 700, fontSize: 14, color: "#1e1b4b" }}>
+                Razorpay Test Payment Link (Demo)
+              </span>
+              <span
+                className="chip"
+                style={{
+                  background: waterLinkInfo?.status === "paid" ? "#dcfce7" : "#fef3c7",
+                  color: waterLinkInfo?.status === "paid" ? "#166534" : "#92400e",
+                  fontWeight: 700,
+                }}
+              >
+                TEST MODE · {waterLinkInfo ? waterLinkInfo.status.toUpperCase() : "READY"}
+              </span>
+            </div>
+            <div style={{ fontSize: 12.5, color: "#475569", marginTop: 6 }}>
+              Link ID: <code>{activeWaterPlinkId}</code>
+              {waterLinkInfo ? ` · Amount: ${inr(waterLinkInfo.amount)}` : ""}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
+              {waterLinkInfo?.status === "paid" ? (
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  disabled={creatingWaterLink}
+                  onClick={() => void createFreshWaterTestLink()}
+                >
+                  {creatingWaterLink ? "Creating fresh test link…" : "Create New Test Payment Link (Pay Again)"}
+                </button>
+              ) : (
+                <a
+                  href={activeWaterPlinkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn--primary"
+                  style={{ textDecoration: "none" }}
+                >
+                  Pay via Razorpay Test Link ↗
+                </a>
+              )}
+              <button
+                type="button"
+                className="btn btn--outline"
+                disabled={checkingWaterLink}
+                onClick={() => void verifyWaterTestLink()}
+              >
+                {checkingWaterLink ? "Checking Razorpay…" : "Verify & Record Test Payment"}
+              </button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+              <label style={{ fontSize: 12, color: "#475569", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <span>New link amount (₹):</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={newLinkRupees}
+                  onChange={(e) => setNewLinkRupees(e.target.value)}
+                  style={{
+                    width: 110,
+                    padding: "6px 10px",
+                    borderRadius: 8,
+                    border: "1px solid #cbd5e1",
+                    background: "#fff",
+                    color: "#0f172a",
+                    fontSize: 13,
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                className="link-btn"
+                disabled={creatingWaterLink}
+                onClick={() => void createFreshWaterTestLink()}
+              >
+                {creatingWaterLink ? "Generating…" : "+ Generate new test link"}
+              </button>
+            </div>
+            {waterLinkMsg && (
+              <p className="callout" role="status" style={{ marginTop: 10, marginBottom: 0 }}>
+                {waterLinkMsg}
+              </p>
+            )}
+          </section>
+        )}
         <PendingApprovals payments={mine} />
         <h2 className="subs-h">Your providers</h2>
         <ul className="subs-list">

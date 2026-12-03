@@ -37,11 +37,11 @@ export default function History({ onBack, onNavigate }: { onBack: () => void; on
   };
 
   return (
-    <div className="screen screen--subs screen--page">
+    <div className="screen screen--subs screen--page screen--history">
       <ServiceHeader title="History" sub="Every payment, newest first" onBack={onBack}>
         <div className="cat-search-wrap">
           <div className="cat-search" role="search">
-            <SearchIcon size={18} className="input__icon" />
+            <SearchIcon size={21} className="cat-search__icon" />
             <input type="search" placeholder="Search payee, service or payment ID" aria-label="Search payments" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
         </div>
@@ -53,7 +53,7 @@ export default function History({ onBack, onNavigate }: { onBack: () => void; on
               <button key={f.id} type="button" role="tab" aria-selected={filter === f.id} className={filter === f.id ? "on" : ""} onClick={() => setFilter(f.id)}>{f.label}</button>
             ))}
           </div>
-          <button type="button" className="link-btn" onClick={exportCsv} disabled={rows.length === 0}>Export CSV</button>
+          <button type="button" className="hist-export-btn" onClick={exportCsv} disabled={rows.length === 0}>Export CSV</button>
         </div>
 
         {rows.length === 0 ? (

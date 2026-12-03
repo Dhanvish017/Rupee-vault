@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import AvatarMenu from "../../components/AvatarMenu";
 import AdminSidebar from "./AdminSidebar";
 import AdminOverview from "./pages/AdminOverview";
 import AdminOnboarding from "./pages/AdminOnboarding";
@@ -7,12 +8,11 @@ import AdminOrgAdmins from "./pages/AdminOrgAdmins";
 import AdminSubscriptionPlans from "./pages/AdminSubscriptionPlans";
 import AdminSubscriptions from "./pages/AdminSubscriptions";
 import AdminAudit from "./pages/AdminAudit";
+import AdminTickets from "./pages/AdminTickets";
 import AdminReports from "./pages/AdminReports";
 import AdminSettings from "./pages/AdminSettings";
 import {
-  BellIcon,
   GearIcon,
-  ChevronDownIcon,
   HamburgerMenuIcon,
 } from "../../components/Icons";
 import {
@@ -27,6 +27,7 @@ export type AdminPage =
   | "admins"
   | "plans"
   | "subscriptions"
+  | "tickets"
   | "audit"
   | "reports"
   | "settings";
@@ -119,9 +120,10 @@ export function LoadError({
 
 interface AdminDashboardProps {
   onLogout: () => void;
+  userEmail?: string;
 }
 
-export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
+export default function AdminDashboard({ onLogout, userEmail }: AdminDashboardProps) {
   const [page, setPage] = useState<AdminPage>("dashboard");
   const [stats, setStats] = useState<SuperAdminDashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -189,29 +191,22 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Audit Logs & Notifications"
-                onClick={() => setPage("audit")}
-              >
-                <BellIcon size={20} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
                 aria-label="Platform Settings"
                 onClick={() => setPage("settings")}
               >
                 <GearIcon size={20} />
               </button>
-              <div className="avatar" aria-label="Super Admin Profile">
-                SA
-              </div>
-              <button type="button" className="hero__logout" onClick={handleLogout}>
-                Sign out
-              </button>
+              <AvatarMenu
+                initials="SA"
+                name="Super Admin"
+                email={userEmail}
+                roleLabel="Platform Admin"
+                onOpenProfile={() => setPage("settings")}
+                profileLabel="Platform settings"
+                onLogout={handleLogout}
+                ariaLabel="Super Admin Account Menu"
+              />
             </div>
-          </div>
-          <div className="company" style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "default" }}>
-            <span>Rupee Vault Platform Core</span> <ChevronDownIcon size={16} />
           </div>
         </header>
 
@@ -230,6 +225,7 @@ export default function AdminDashboard({ onLogout }: AdminDashboardProps) {
           {page === "admins" && <AdminOrgAdmins />}
           {page === "plans" && <AdminSubscriptionPlans />}
           {page === "subscriptions" && <AdminSubscriptions />}
+          {page === "tickets" && <AdminTickets />}
           {page === "audit" && <AdminAudit />}
           {page === "reports" && <AdminReports />}
           {page === "settings" && <AdminSettings />}

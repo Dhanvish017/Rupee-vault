@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import AvatarMenu from "../../components/AvatarMenu";
 import OrgAdminSidebar, { type OrgAdminPage } from "./org/OrgAdminSidebar";
 import OrgDashboard from "./org/pages/OrgDashboard";
 import OrgEmployees from "./org/pages/OrgEmployees";
@@ -14,31 +15,28 @@ import OrgSupport from "./org/pages/OrgSupport";
 import OrgContactUs from "./org/pages/OrgContactUs";
 
 import {
-  BellIcon,
   GearIcon,
   SearchIcon,
   HamburgerMenuIcon,
-  ChevronDownIcon,
 } from "../../components/Icons";
 import {
   fetchOrgDashboard,
   fetchOrgProfile,
-  fetchOrgNotifications,
-  markAllNotificationsRead,
   type OrgDashboardSummary,
-  type OrgNotification,
 } from "../../lib/orgadmin";
 
 interface OrgAdminDashboardProps {
   onSignOut: () => void;
   onNavigateTo?: (screenId: string) => void;
   userName?: string;
+  userEmail?: string;
 }
 
 export default function OrgAdminDashboard({
   onSignOut,
   onNavigateTo,
   userName = "Admin",
+  userEmail,
 }: OrgAdminDashboardProps) {
   const [page, setPage] = useState<OrgAdminPage>("dashboard");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -61,20 +59,12 @@ export default function OrgAdminDashboard({
   const [loadFailures, setLoadFailures] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Notification state
-  const [notifications, setNotifications] = useState<OrgNotification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [showNotifDropdown, setShowNotifDropdown] = useState(false);
-  const [notificationsUnavailable, setNotificationsUnavailable] = useState(false);
-  const [notifActionError, setNotifActionError] = useState(false);
-
   const loadData = useCallback(async () => {
     setLoading(true);
     // Promise.allSettled never rejects, so inspect every result explicitly.
-    const [dashRes, profRes, notifRes] = await Promise.allSettled([
+    const [dashRes, profRes] = await Promise.allSettled([
       fetchOrgDashboard(),
       fetchOrgProfile(),
-      fetchOrgNotifications(),
     ]);
 
     const failures: string[] = [];
@@ -100,17 +90,6 @@ export default function OrgAdminDashboard({
       failures.push("organization profile");
     }
 
-    if (notifRes.status === "fulfilled" && Array.isArray(notifRes.value?.notifications)) {
-      setNotifications(notifRes.value.notifications);
-      setUnreadCount(notifRes.value.unreadCount ?? 0);
-      setNotificationsUnavailable(false);
-    } else {
-      setNotifications([]);
-      setUnreadCount(0);
-      setNotificationsUnavailable(true);
-      failures.push("notifications");
-    }
-
     setLoadFailures(failures);
     setLoading(false);
   }, []);
@@ -118,17 +97,6 @@ export default function OrgAdminDashboard({
   useEffect(() => {
     void loadData();
   }, [loadData]);
-
-  const handleMarkAllNotificationsRead = async () => {
-    try {
-      await markAllNotificationsRead();
-      setNotifActionError(false);
-      setUnreadCount(0);
-      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1 })));
-    } catch {
-      setNotifActionError(true);
-    }
-  };
 
   // Never invent an organization identity when the profile request failed.
   const orgName = orgProfile?.name || orgProfile?.company_name || "Organization name unavailable";
@@ -187,134 +155,6 @@ export default function OrgAdminDashboard({
                 />
               </div>
 
-              {/* Notification Bell with Dynamic Unread Badge */}
-              <div style={{ position: "relative" }}>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label="Audit & Notifications"
-                  onClick={() => setShowNotifDropdown(!showNotifDropdown)}
-                  style={{ position: "relative" }}
-                >
-                  <BellIcon size={20} />
-                  {unreadCount > 0 && (
-                    <span
-                      style={{
-                        position: "absolute",
-                        top: "-2px",
-                        right: "-2px",
-                        backgroundColor: "#ef4444",
-                        color: "#fff",
-                        borderRadius: "10px",
-                        padding: "1px 5px",
-                        fontSize: "0.68rem",
-                        fontWeight: "bold",
-                        lineHeight: 1.2,
-                      }}
-                    >
-                      {unreadCount}
-                    </span>
-                  )}
-                </button>
-
-                {/* Notification Dropdown */}
-                {showNotifDropdown && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      right: 0,
-                      top: "100%",
-                      marginTop: "8px",
-                      width: "320px",
-                      backgroundColor: "#fff",
-                      borderRadius: "8px",
-                      boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1)",
-                      border: "1px solid #e2e8f0",
-                      zIndex: 1000,
-                      color: "#1e293b",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <div
-                      style={{
-                        padding: "0.75rem 1rem",
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        borderBottom: "1px solid #f1f5f9",
-                      }}
-                    >
-                      <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>Notifications</span>
-                      {unreadCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleMarkAllNotificationsRead}
-                          style={{
-                            background: "none",
-                            border: "none",
-                            color: "var(--admin-primary, #51449d)",
-                            fontSize: "0.75rem",
-                            fontWeight: 500,
-                            cursor: "pointer",
-                          }}
-                        >
-                          Mark all read
-                        </button>
-                      )}
-                    </div>
-                    {notifActionError && (
-                      <div
-                        role="alert"
-                        style={{
-                          padding: "0.6rem 1rem",
-                          color: "#991b1b",
-                          background: "#fef2f2",
-                          fontSize: "0.8rem",
-                        }}
-                      >
-                        Could not mark notifications as read.{" "}
-                        <button
-                          type="button"
-                          onClick={handleMarkAllNotificationsRead}
-                          style={{ background: "none", border: "none", color: "inherit", textDecoration: "underline", cursor: "pointer" }}
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    )}
-                    <div style={{ maxHeight: "280px", overflowY: "auto" }}>
-                      {notificationsUnavailable ? (
-                        <div style={{ padding: "1.5rem", textAlign: "center", color: "#991b1b", fontSize: "0.85rem" }}>
-                          Notifications unavailable. Use Retry in the banner below.
-                        </div>
-                      ) : notifications.length === 0 ? (
-                        <div style={{ padding: "1.5rem", textAlign: "center", color: "#64748b", fontSize: "0.85rem" }}>
-                          No notifications yet.
-                        </div>
-                      ) : (
-                        notifications.slice(0, 6).map((n) => (
-                          <div
-                            key={n.id}
-                            style={{
-                              padding: "0.75rem 1rem",
-                              borderBottom: "1px solid #f8fafc",
-                              backgroundColor: n.is_read ? "#fff" : "#f5f3ff",
-                              fontSize: "0.82rem",
-                            }}
-                          >
-                            <div style={{ fontWeight: 600, marginBottom: "0.2rem" }}>{n.title}</div>
-                            <div style={{ color: "#64748b", lineHeight: 1.35 }}>{n.message}</div>
-                            <div style={{ fontSize: "0.7rem", color: "#94a3b8", marginTop: "0.3rem" }}>
-                              {new Date(n.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
               {/* Quick Settings shortcut */}
               <button
                 type="button"
@@ -325,22 +165,18 @@ export default function OrgAdminDashboard({
                 <GearIcon size={20} />
               </button>
 
-              {/* Admin Avatar & Sign out */}
-              <div className="avatar" aria-label="Organization Admin Profile">
-                {userInitials}
-              </div>
-              <button type="button" className="hero__logout" onClick={onSignOut}>
-                Sign out
-              </button>
+              {/* Admin Avatar */}
+              <AvatarMenu
+                initials={userInitials}
+                name={userName}
+                email={userEmail}
+                roleLabel="Organization Admin"
+                onOpenProfile={() => setPage("settings")}
+                profileLabel="Organization settings"
+                onLogout={onSignOut}
+                ariaLabel="Organization Admin Account Menu"
+              />
             </div>
-          </div>
-
-          {/* Active Corporate Entity Pill */}
-          <div
-            className="company"
-            style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "default" }}
-          >
-            <span>{orgName}</span> <ChevronDownIcon size={16} />
           </div>
         </header>
 

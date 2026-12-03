@@ -8,6 +8,7 @@ import {
   WalletIcon,
   CardIcon,
   BookIcon,
+  HelpIcon,
   ReportsNavIcon,
   GearIcon,
   CloseIcon,
@@ -40,6 +41,7 @@ const MANAGEMENT_ITEMS: NavItem[] = [
 ];
 
 const SYSTEM_ITEMS: NavItem[] = [
+  { id: "tickets", label: "Tickets", icon: <HelpIcon size={20} /> },
   { id: "audit", label: "Audit Logs", icon: <BookIcon size={20} /> },
   { id: "reports", label: "Reports & Analytics", icon: <ReportsNavIcon size={20} /> },
   { id: "settings", label: "Settings", icon: <GearIcon size={20} /> },

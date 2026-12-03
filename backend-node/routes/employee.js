@@ -6,15 +6,29 @@ const { authenticate } = require('../middleware/auth');
 
 router.use(authenticate);
 
+function getEmployeeWalletStats(userId) {
+  const policies = db.prepare('SELECT * FROM policies WHERE employee_id = ?').all(userId);
+  const settledTxs = db.prepare(
+    "SELECT amount_paise FROM transactions WHERE employee_id = ? AND UPPER(COALESCE(status, 'SUCCESS')) = 'SUCCESS'"
+  ).all(userId);
+
+  const totalAllocated = policies.reduce((acc, p) => acc + (Number(p.allocated_amount_paise) || 0), 0);
+  const policyUsed = policies.reduce((acc, p) => acc + (Number(p.used_amount_paise) || 0), 0);
+  const txSpent = settledTxs.reduce((acc, t) => acc + (Number(t.amount_paise) || 0), 0);
+  const totalSpent = txSpent > 0 ? txSpent : policyUsed;
+  const available = Math.max(0, totalAllocated - totalSpent);
+
+  return { policies, totalAllocated, totalSpent, available };
+}
+
 // GET /api/employee/overview
 router.get('/overview', (req, res) => {
   const userId = req.user.id;
-  const policies = db.prepare('SELECT * FROM policies WHERE employee_id = ?').all(userId);
+  const { policies, totalAllocated, totalSpent, available } = getEmployeeWalletStats(userId);
   const txs = db.prepare('SELECT * FROM transactions WHERE employee_id = ? ORDER BY id DESC LIMIT 5').all(userId);
-
-  const totalAllocated = policies.reduce((acc, p) => acc + (p.allocated_amount_paise || 0), 0) || 3000000;
-  const totalSpent = policies.reduce((acc, p) => acc + (p.used_amount_paise || 0), 0) || 540000;
-  const available = totalAllocated - totalSpent;
+  const totalTxCount = db.prepare('SELECT COUNT(*) AS count FROM transactions WHERE employee_id = ?').get(userId).count;
+  const activePoliciesCount = policies.filter((p) => String(p.status || '').toLowerCase() === 'active').length;
+  const latestExpiry = policies.map((p) => p.expiry_date || p.end_date).filter(Boolean).sort()[0] || null;
 
   res.json({
     metrics: {
@@ -22,15 +36,15 @@ router.get('/overview', (req, res) => {
       available_balance_paise: available,
       total_spent_paise: totalSpent,
       reserved_paise: 0,
-      active_policies_count: policies.length || 1,
-      transactions_count: txs.length
+      active_policies_count: activePoliciesCount,
+      transactions_count: totalTxCount
     },
     walletSummary: {
       total_allocated_paise: totalAllocated,
       available_balance_paise: available,
       total_spent_paise: totalSpent,
       reserved_paise: 0,
-      upcoming_expiry: '2026-12-31'
+      upcoming_expiry: latestExpiry
     },
     activePolicies: policies.map(p => ({
       id: String(p.id),
@@ -102,10 +116,11 @@ router.get('/policies', (req, res) => {
 
 // GET /api/employee/wallet
 router.get('/wallet', (req, res) => {
+  const { totalAllocated, totalSpent, available } = getEmployeeWalletStats(req.user.id);
   res.json({
-    total_allocated_paise: 3000000,
-    available_balance_paise: 2460000,
-    total_spent_paise: 540000,
+    total_allocated_paise: totalAllocated,
+    available_balance_paise: available,
+    total_spent_paise: totalSpent,
     reserved_paise: 0,
     wallet_id: `WAL-${req.user.id.toString().padStart(6, '0')}`,
     status: 'ACTIVE'
@@ -134,8 +149,17 @@ router.post('/qr/validate', (req, res) => {
 
 // POST /api/employee/qr/pay
 router.post('/qr/pay', (req, res) => {
-  const { policy_id, merchant_code, amount_paise, reference_note } = req.body;
+  const { policy_id, merchant_code, merchant_name, category, amount_paise, reference_note } = req.body;
   const receiptNo = `RCP-${Date.now()}`;
+  const amtPaise = Number(amount_paise) || 50000;
+  const pol = policy_id
+    ? db.prepare('SELECT id, name FROM policies WHERE id = ? AND employee_id = ?').get(policy_id, req.user.id)
+    : null;
+  const resolvedPolicyId = pol ? pol.id : (policy_id || null);
+  const resolvedPolicyName = pol ? pol.name : 'Corporate Allowance';
+  const resolvedMerchantName = String(merchant_name || 'Merchant').trim();
+  const resolvedMerchantCode = String(merchant_code || '').trim() || 'MERCHANT';
+  const resolvedCategory = String(category || 'General').trim();
 
   const result = db.prepare(`
     INSERT INTO transactions (organization_id, employee_id, policy_id, policy_name, merchant_name, merchant_code, category, amount_paise, status, receipt_number, reference_note)
@@ -143,25 +167,30 @@ router.post('/qr/pay', (req, res) => {
   `).run(
     req.user.organization_id || 1,
     req.user.id,
-    policy_id || 1,
-    'Corporate Travel Allowance',
-    'Taj Hotel Bengaluru',
-    merchant_code || 'TAJ001',
-    'Travel & Lodging',
-    amount_paise || 50000,
+    resolvedPolicyId,
+    resolvedPolicyName,
+    resolvedMerchantName,
+    resolvedMerchantCode,
+    resolvedCategory,
+    amtPaise,
     receiptNo,
     reference_note || ''
   );
 
+  if (pol) {
+    db.prepare('UPDATE policies SET used_amount_paise = COALESCE(used_amount_paise, 0) + ? WHERE id = ?')
+      .run(amtPaise, pol.id);
+  }
+
   const tx = {
     id: String(result.lastInsertRowid),
     employee_id: String(req.user.id),
-    policy_id: String(policy_id || 1),
-    policy_name: 'Corporate Travel Allowance',
-    merchant_name: 'Taj Hotel Bengaluru',
-    merchant_code: merchant_code || 'TAJ001',
-    category: 'Travel & Lodging',
-    amount_paise: amount_paise || 50000,
+    policy_id: resolvedPolicyId != null ? String(resolvedPolicyId) : '',
+    policy_name: resolvedPolicyName,
+    merchant_name: resolvedMerchantName,
+    merchant_code: resolvedMerchantCode,
+    category: resolvedCategory,
+    amount_paise: amtPaise,
     status: 'SUCCESS',
     payment_method: 'e-Rupee QR',
     receipt_number: receiptNo,
@@ -173,8 +202,8 @@ router.post('/qr/pay', (req, res) => {
     transaction: tx,
     receipt: {
       receiptNumber: receiptNo,
-      amountPaise: amount_paise || 50000,
-      merchantName: 'Taj Hotel Bengaluru',
+      amountPaise: amtPaise,
+      merchantName: resolvedMerchantName,
       timestamp: new Date().toISOString()
     },
     message: 'Payment completed successfully'
@@ -204,21 +233,83 @@ router.get('/transactions', (req, res) => {
 
 // GET /api/employee/spending-analysis
 router.get('/spending-analysis', (req, res) => {
+  const userId = req.user.id;
+  const txs = db.prepare(`
+    SELECT id, policy_id, policy_name, merchant_name, category, amount_paise, created_at
+    FROM transactions
+    WHERE employee_id = ? AND UPPER(COALESCE(status, 'SUCCESS')) = 'SUCCESS'
+    ORDER BY created_at DESC, id DESC
+  `).all(userId);
+
+  let totalSpentPaise = 0;
+  const categoryMap = new Map();
+  const policyMap = new Map();
+  const merchantMap = new Map();
+  const monthMap = new Map();
+
+  for (const t of txs) {
+    const amount = Number(t.amount_paise) || 0;
+    totalSpentPaise += amount;
+
+    const categoryName = String(t.category || 'Uncategorized').trim() || 'Uncategorized';
+    const catEntry = categoryMap.get(categoryName) || { category: categoryName, total_paise: 0, tx_count: 0 };
+    catEntry.total_paise += amount;
+    catEntry.tx_count += 1;
+    categoryMap.set(categoryName, catEntry);
+
+    const policyId = t.policy_id != null ? String(t.policy_id) : '';
+    const policyName = String(t.policy_name || 'Corporate Allowance').trim() || 'Corporate Allowance';
+    const polKey = `${policyId}::${policyName}`;
+    const polEntry = policyMap.get(polKey) || { policy_id: policyId, policy_name: policyName, total_paise: 0, tx_count: 0 };
+    polEntry.total_paise += amount;
+    polEntry.tx_count += 1;
+    policyMap.set(polKey, polEntry);
+
+    const merchantName = String(t.merchant_name || 'Merchant').trim() || 'Merchant';
+    const merchKey = `${merchantName}::${categoryName}`;
+    const merchEntry = merchantMap.get(merchKey) || {
+      merchant_name: merchantName,
+      category: categoryName,
+      total_paise: 0,
+      visit_count: 0
+    };
+    merchEntry.total_paise += amount;
+    merchEntry.visit_count += 1;
+    merchantMap.set(merchKey, merchEntry);
+
+    const rawDate = String(t.created_at || '').trim();
+    const normalizedDate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(rawDate)
+      ? `${rawDate.replace(' ', 'T')}Z`
+      : rawDate;
+    const dt = normalizedDate ? new Date(normalizedDate) : null;
+    const hasValidDate = dt && !Number.isNaN(dt.getTime());
+    const monthKey = hasValidDate
+      ? `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
+      : 'unknown';
+    const monthLabel = hasValidDate
+      ? dt.toLocaleString('en-IN', { month: 'short', year: 'numeric' })
+      : 'Unknown';
+    const monthEntry = monthMap.get(monthKey) || { key: monthKey, month: monthLabel, total_paise: 0, tx_count: 0 };
+    monthEntry.total_paise += amount;
+    monthEntry.tx_count += 1;
+    monthMap.set(monthKey, monthEntry);
+  }
+
+  const categoryBreakdown = Array.from(categoryMap.values()).sort((a, b) => b.total_paise - a.total_paise);
+  const policyBreakdown = Array.from(policyMap.values()).sort((a, b) => b.total_paise - a.total_paise);
+  const topMerchants = Array.from(merchantMap.values())
+    .sort((a, b) => b.total_paise - a.total_paise)
+    .slice(0, 10);
+  const monthlyTrends = Array.from(monthMap.values())
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map(({ month, total_paise, tx_count }) => ({ month, total_paise, tx_count }));
+
   res.json({
-    categoryBreakdown: [
-      { category: 'Travel & Lodging', total_paise: 350000, tx_count: 3 },
-      { category: 'Food & Meals', total_paise: 190000, tx_count: 5 }
-    ],
-    policyBreakdown: [
-      { policy_id: '1', policy_name: 'Corporate Travel Allowance', total_paise: 540000, tx_count: 8 }
-    ],
-    topMerchants: [
-      { merchant_name: 'Taj Hotel Bengaluru', category: 'Travel & Lodging', total_paise: 350000, visit_count: 3 }
-    ],
-    monthlyTrends: [
-      { month: 'Nov', total_paise: 540000, tx_count: 8 }
-    ],
-    totalSpentPaise: 540000
+    categoryBreakdown,
+    policyBreakdown,
+    topMerchants,
+    monthlyTrends,
+    totalSpentPaise
   });
 });
 

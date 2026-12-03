@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import StatusBar from "../components/StatusBar";
+import AvatarMenu from "../components/AvatarMenu";
 import BottomNav, { type NavId } from "../components/BottomNav";
-import { BellIcon, ChevronLeftIcon, CloseIcon, SearchIcon } from "../components/Icons";
+import { ChevronLeftIcon, CloseIcon, SearchIcon } from "../components/Icons";
 import { CATEGORIES, type Category } from "../data/categories";
 
 interface CategoriesProps {
@@ -11,6 +12,9 @@ interface CategoriesProps {
   onNavigate: (id: NavId) => void;
   onScan?: () => void;
   initials?: string;
+  userName?: string;
+  userEmail?: string;
+  onSignOut?: () => void;
   categories?: Category[];
 }
 
@@ -27,6 +31,9 @@ export default function Categories({
   onNavigate,
   onScan,
   initials = "JD",
+  userName,
+  userEmail,
+  onSignOut,
   categories = CATEGORIES,
 }: CategoriesProps) {
   const [query, setQuery] = useState("");
@@ -49,17 +56,15 @@ export default function Categories({
             <p className="subs-head-sub">All services</p>
           </div>
           <div className="cat-header__right">
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Notifications"
-              onClick={() => onNavigate("approval")}
-            >
-              <BellIcon size={20} />
-            </button>
-            <button type="button" className="avatar" aria-label="Company profile" onClick={onOpenProfile}>
-              {initials}
-            </button>
+            <AvatarMenu
+              initials={initials}
+              name={userName}
+              email={userEmail}
+              onOpenProfile={onOpenProfile}
+              profileLabel="Company profile"
+              onLogout={() => onSignOut?.()}
+              ariaLabel="Account menu"
+            />
           </div>
         </div>
 

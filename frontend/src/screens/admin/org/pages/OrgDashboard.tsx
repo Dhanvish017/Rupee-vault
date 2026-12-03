@@ -3,7 +3,7 @@ import { type OrgDashboardSummary, formatINR } from "../../../../lib/orgadmin";
 
 interface OrgDashboardProps {
   summary: OrgDashboardSummary | null;
-  recentActivities: any[];
+  recentActivities?: any[];
   monthlyData: { month: string; funds: number; expenses: number }[];
   onNavigate: (page: any, opts?: any) => void;
   searchQuery?: string;
@@ -43,7 +43,6 @@ function UnavailablePanel({ label }: { label: string }) {
 
 export default function OrgDashboard({
   summary,
-  recentActivities,
   monthlyData,
   onNavigate,
   searchQuery,
@@ -60,10 +59,6 @@ export default function OrgDashboard({
   const query = (searchQuery ?? "").trim().toLowerCase();
   const matchesQuery = (value: unknown) =>
     !query || String(value ?? "").toLowerCase().includes(query);
-
-  const visibleActivities = recentActivities.filter(
-    (a) => matchesQuery(a.action) || matchesQuery(a.entity_type) || matchesQuery(a.entity_id)
-  );
 
   const periodData =
     dateFilter === "month"
@@ -151,41 +146,31 @@ export default function OrgDashboard({
         </div>
       </div>
 
-      {/* Date Filters Row — filters the month buckets returned by the API */}
-      <div className="admin-card" style={{ marginBottom: "1.5rem", padding: "12px 16px" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
-          <span style={{ fontSize: 13, fontWeight: 700, color: "var(--ink, #1e1b4b)" }}>
-            PERIOD FILTER:
-          </span>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {[
-              { id: "month", label: "This Month" },
-              { id: "last_month", label: "Last Month" },
-              { id: "last6", label: "Last 6 Months" },
-            ].map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                className={`admin-filter-pill ${dateFilter === f.id ? "admin-filter-pill--active" : ""}`}
-                onClick={() => setDateFilter(f.id as DateFilter)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <p style={{ margin: "10px 0 0", fontSize: 11, color: "#64748b" }}>
-          The API supplies month-level totals only, so each option selects whole month buckets from the latest six months.
-        </p>
-      </div>
-
       {/* Financial Overview & Wallet Overview Row */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "1.5rem", marginBottom: "1.5rem" }}>
         {/* Financial Activity */}
         <div className="admin-card">
-          <div className="admin-card__header">
-            <h3>📈 Financial Overview</h3>
-            <span style={{ fontSize: "0.85rem", color: "#64748b" }}>{periodLabel} Activity</span>
+          <div className="admin-card__header" style={{ flexWrap: "wrap", gap: "0.75rem", alignItems: "center" }}>
+            <div>
+              <h3>📈 Financial Overview</h3>
+              <span style={{ fontSize: "0.8rem", color: "#64748b" }}>{periodLabel} Activity</span>
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {[
+                { id: "month", label: "This Month" },
+                { id: "last_month", label: "Last Month" },
+                { id: "last6", label: "Last 6 Months" },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`admin-filter-pill ${dateFilter === f.id ? "admin-filter-pill--active" : ""}`}
+                  onClick={() => setDateFilter(f.id as DateFilter)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
           </div>
           {dashboardUnavailable ? (
             <UnavailablePanel label="Financial overview" />
@@ -264,38 +249,6 @@ export default function OrgDashboard({
               🔒 <strong>Corporate Governance:</strong> Funds can only be allocated through Finance-authorized Corporate Budget policies. No direct manual modifications permitted.
             </div>
           </div>
-          )}
-        </div>
-      </div>
-
-      {/* Recent Activity */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "1.5rem" }}>
-        {/* Recent Activities */}
-        <div className="admin-card">
-          <div className="admin-card__header">
-            <h3>📋 Recent Corporate Activities</h3>
-            <span style={{ fontSize: "0.85rem", color: "#64748b" }}>Immutable Audit Trail</span>
-          </div>
-          {dashboardUnavailable ? (
-            <UnavailablePanel label="Recent activities" />
-          ) : visibleActivities.length > 0 ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {visibleActivities.slice(0, 6).map((a, i) => (
-                <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "8px 0", borderBottom: "1px solid #f8fafc" }}>
-                  <span style={{ fontSize: 16, marginTop: 2 }}>🔹</span>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600, color: "#1e293b" }}>{a.action}</div>
-                    <div style={{ fontSize: 11, color: "#64748b" }}>
-                      Entity: {a.entity_type} {a.entity_id ? `(#${a.entity_id.slice(0, 8)})` : ""} · {new Date(a.created_at).toLocaleString("en-IN")}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p style={{ color: "#64748b", margin: 0, fontSize: 13 }}>
-              {query ? `No activities match “${searchQuery?.trim()}”.` : "No recent activities recorded yet."}
-            </p>
           )}
         </div>
       </div>

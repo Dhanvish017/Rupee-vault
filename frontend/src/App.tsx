@@ -8,6 +8,7 @@ import Profile from "./screens/Profile";
 import SubscriptionsFlow from "./screens/subscriptions/SubscriptionsFlow";
 import BillPayFlow from "./screens/services/BillPayFlow";
 import RentFlow from "./screens/services/RentFlow";
+import VendorServiceFlow from "./screens/services/VendorServiceFlow";
 import SecurityFlow from "./screens/services/SecurityFlow";
 import BudgetScreen from "./screens/services/BudgetScreen";
 import BillsHub from "./screens/services/BillsHub";
@@ -312,13 +313,14 @@ export default function App() {
 
   // Super admin signs in through the same login form; there is no separate password gate.
   if (screen === "admin-dashboard" && user) {
-    return <AdminDashboard onLogout={() => void signOut()} />;
+    return <AdminDashboard userEmail={user.email || email} onLogout={() => void signOut()} />;
   }
 
   if (screen === "org-admin-dashboard" && user) {
     return (
       <OrgAdminDashboard
         userName={userName}
+        userEmail={user.email || email}
         onSignOut={() => void signOut()}
         onNavigateTo={(target) => {
           if (target === "home") setScreen("home");
@@ -332,7 +334,7 @@ export default function App() {
   }
 
   if (screen === "employee-dashboard" && user) {
-    return <EmployeeDashboard userName={userName} onSignOut={() => void signOut()} />;
+    return <EmployeeDashboard userName={userName} userEmail={user.email || email} onSignOut={() => void signOut()} />;
   }
 
   // The vendor portal is the existing, unchanged implementation, mounted in a scoped wrapper.
@@ -423,6 +425,7 @@ export default function App() {
               <Home
                 company={company.companyName}
                 userName={userName}
+                userEmail={user.email || email}
                 initials={initials}
                 categories={enabledCategories}
                 onSeeAllCategories={() => setScreen("categories")}
@@ -443,6 +446,9 @@ export default function App() {
                 onNavigate={navigate}
                 onScan={() => setShowScanModal(true)}
                 initials={initials}
+                userName={userName}
+                userEmail={user.email || email}
+                onSignOut={() => void signOut()}
               />
             )}
             {user && screen === "category" && (
@@ -473,7 +479,7 @@ export default function App() {
                   <BillPayFlow key={categoryId} serviceId={categoryId} onExit={exitCategory} />
                 )}
                 {(categoryId === "housekeeping" || categoryId === "catering" || categoryId === "maintenance") && (
-                  <ServicePortalNotice label="Vendor services" onOpen={() => openVendorPortal("category")} onExit={exitCategory} />
+                  <VendorServiceFlow key={categoryId} serviceId={categoryId} onExit={exitCategory} />
                 )}
                 {categoryId === "security" && <SecurityFlow initialMode={salaryMode} onExit={exitCategory} />}
                 {categoryId === "budget" && <BudgetScreen key={budgetTab} initialTab={budgetTab} onExit={exitCategory} />}
@@ -515,19 +521,6 @@ export default function App() {
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-function ServicePortalNotice({ label, onOpen, onExit }: { label: string; onOpen: () => void; onExit: () => void }) {
-  return (
-    <div className="screen screen--subs">
-      <main className="cat-body subs-body">
-        <h1 className="subs-h">{label}</h1>
-        <p className="verify__sub">Vendor payments and escrow are managed in the existing vendor portal.</p>
-        <button type="button" className="btn btn--primary" onClick={onOpen}>Open vendor portal</button>
-        <button type="button" className="btn btn--outline" onClick={onExit}>Back</button>
-      </main>
     </div>
   );
 }

@@ -35,6 +35,24 @@ interface OrgCorporateBudgetProps {
   onWizardClose?: () => void;
 }
 
+const formatStageDateTime = (value?: string | null): string | null => {
+  if (!value) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw)
+    ? `${raw.replace(" ", "T")}Z`
+    : raw;
+  const dt = new Date(normalized);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
+
 export default function OrgCorporateBudget({
   autoOpenWizard = false,
   onWizardClose,
@@ -569,7 +587,7 @@ export default function OrgCorporateBudget({
                     <th style={{ padding: "12px 16px" }}>Allocated</th>
                     <th style={{ padding: "12px 16px" }}>Validity</th>
                     <th style={{ padding: "12px 16px" }}>Status</th>
-                    <th style={{ padding: "12px 16px", minWidth: 230 }}>Policy Stage &amp; Tracking</th>
+                    <th style={{ padding: "12px 16px", minWidth: 340 }}>Policy Stage &amp; Tracking</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -579,45 +597,66 @@ export default function OrgCorporateBudget({
                     const isAllocated = pol.status === "FUNDS_ALLOCATED" || pol.status === "ACTIVE" || pol.status === "APPROVED";
                     const isSuspended = pol.status === "SUSPENDED";
                     const isRejected = pol.status === "REJECTED";
-                    const isExpired = pol.status === "EXPIRED";
 
-                    const stageStep = isDraft ? 1 : isPending ? 2 : 3;
-                    const stageColor = isSuspended
-                      ? "#dc2626"
-                      : isRejected
-                        ? "#dc2626"
-                        : isExpired
-                          ? "#64748b"
-                          : isAllocated
+                    const timeline = Array.isArray(pol.timeline) ? pol.timeline : [];
+                    const createdEvt = timeline.find(
+                      (e) => e.event === "POLICY_SUBMITTED" || e.event === "POLICY_DRAFTED"
+                    );
+                    const financeEvt = timeline.find(
+                      (e) => e.event === "FINANCE_APPROVED" || e.event === "FINANCE_REJECTED"
+                    );
+                    const suspendedEvt = timeline.find(
+                      (e) => e.event === "POLICY_SUSPENDED" || e.event === "SUSPENDED"
+                    );
+
+                    const createdAtText =
+                      formatStageDateTime(pol.submitted_at || pol.created_at || createdEvt?.created_at) ||
+                      "—";
+                    const financeAtText = formatStageDateTime(
+                      pol.reviewed_at || pol.allocation_completed_at || financeEvt?.created_at
+                    );
+                    const suspendedAtText = isSuspended
+                      ? formatStageDateTime(
+                          pol.suspended_at || suspendedEvt?.created_at || pol.updated_at || pol.reviewed_at
+                        ) || "Suspended"
+                      : "—";
+
+                    const stages = [
+                      {
+                        key: "created",
+                        label: "Policy Created",
+                        barColor: "#10b981",
+                        textColor: "#065f46",
+                        subtext: createdAtText,
+                      },
+                      {
+                        key: "finance",
+                        label: isRejected ? "Finance Rejected" : "Finance Approval",
+                        barColor: isRejected
+                          ? "#dc2626"
+                          : isAllocated || isSuspended
                             ? "#10b981"
                             : isPending
                               ? "#d97706"
-                              : "#4f46e5";
-
-                    const stageHeadline = isDraft
-                      ? "Stage 1 of 3 · Draft (Not Submitted)"
-                      : isPending
-                        ? "Stage 2 of 3 · Awaiting Finance Review"
-                        : isSuspended
-                          ? "Suspended · Policy Paused"
-                          : isRejected
-                            ? "Stopped · Rejected by Finance"
-                            : isExpired
-                              ? "Completed · Validity Expired"
-                              : "Stage 3 of 3 · Active & Funds Allocated";
-
-                    const stageDetail = isSuspended
-                      ? (pol.finance_comments || pol.rejection_reason || "Spending temporarily suspended")
-                      : isRejected
-                        ? (pol.rejection_reason || pol.finance_comments || "Declined during Finance review")
-                        : isAllocated
-                          ? [
-                              pol.allocation_reference ? `Ref: ${pol.allocation_reference}` : null,
-                              pol.reviewed_by ? `Approved by ${pol.reviewed_by}` : null,
-                            ].filter(Boolean).join(" · ") || "Ready for employee spending"
-                          : isPending
-                            ? (pol.submitted_by ? `Submitted by ${pol.submitted_by}` : "Queued for Finance Team")
-                            : "Save and submit to trigger Finance review";
+                              : "#e2e8f0",
+                        textColor: isRejected
+                          ? "#991b1b"
+                          : isAllocated || isSuspended
+                            ? "#065f46"
+                            : isPending
+                              ? "#b45309"
+                              : "#64748b",
+                        subtext:
+                          financeAtText || (isDraft ? "Not submitted" : isPending ? "Pending" : "—"),
+                      },
+                      {
+                        key: "suspended",
+                        label: "Suspended",
+                        barColor: isSuspended ? "#dc2626" : "#e2e8f0",
+                        textColor: isSuspended ? "#991b1b" : "#94a3b8",
+                        subtext: suspendedAtText,
+                      },
+                    ];
 
                     return (
                       <tr key={pol.id} style={{ borderBottom: "1px solid #e2e8f0" }}>
@@ -707,29 +746,25 @@ export default function OrgCorporateBudget({
                           data-label="Policy Stage & Tracking"
                           style={{ padding: "12px 16px" }}
                         >
-                          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                              {[1, 2, 3].map((step) => {
-                                const active = step <= stageStep;
-                                return (
-                                  <span
-                                    key={step}
-                                    style={{
-                                      height: 5,
-                                      flex: 1,
-                                      borderRadius: 99,
-                                      background: active ? stageColor : "#e2e8f0",
-                                    }}
-                                  />
-                                );
-                              })}
-                            </div>
-                            <div style={{ fontSize: 12, fontWeight: 700, color: stageColor }}>
-                              {stageHeadline}
-                            </div>
-                            <div style={{ fontSize: 11, color: "#64748b", lineHeight: 1.35 }}>
-                              {stageDetail}
-                            </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(100px, 1fr))", gap: 10 }}>
+                            {stages.map((st) => (
+                              <div key={st.key} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                                <span
+                                  style={{
+                                    height: 5,
+                                    width: "100%",
+                                    borderRadius: 99,
+                                    background: st.barColor,
+                                  }}
+                                />
+                                <div style={{ fontSize: 11, fontWeight: 700, color: st.textColor, lineHeight: 1.25 }}>
+                                  {st.label}
+                                </div>
+                                <div style={{ fontSize: 10, color: "#64748b", lineHeight: 1.3 }}>
+                                  {st.subtext}
+                                </div>
+                              </div>
+                            ))}
                           </div>
                         </td>
                       </tr>

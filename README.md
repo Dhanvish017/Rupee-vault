@@ -1,119 +1,171 @@
-# Project E-Rupee — Programmable Digital Rupee Middleware (PoC)
+# Project E-Rupee — Programmable Digital Rupee & Corporate Treasury Platform (PoC)
 
-A local, fully simulated demonstration of **purpose-bound money**: corporate funds that can only be spent by the right person (*who*), at approved merchant types (*where*), within a validity window (*when*), and — for vendors — only after a verified milestone (*trigger*). Unspent balances flow back to the treasury on expiry.
+A corporate treasury, programmable allowance, and automated vendor/payroll payout application built with **Node.js + Express + SQLite** and **React + TypeScript + Vite**, integrated with **Razorpay** & **RazorpayX (Test Mode ONLY)**.
 
-> This is a local proof of concept. It is **not** an RBI system, a real CBDC, a bank integration, or a production blockchain. No real money is involved.
+> **Test Mode Notice:** This application operates strictly in local PoC / **Razorpay TEST MODE**. Live bank payouts are explicitly blocked in code.
 
-## Quick start (Windows)
+---
 
-Requirements: [Node.js 20+](https://nodejs.org/). The database is self-contained **SQLite** (`database/erupee_sqlite.db`).
+## Tech Stack
 
-Double-click **`start.cmd`**, or from PowerShell in this folder:
+- **Backend (`backend-node/`)**: Node.js 20+, Express 5, SQLite (`better-sqlite3` stored at `database/erupee_sqlite.db`), Axios, `bcryptjs`, `jsonwebtoken`, `nodemailer`, AES-256-GCM encryption (`backend-node/utils/crypto.js`).
+- **Frontend (`frontend/`)**: React 18, TypeScript, Vite 8.
+- **Payments & Payouts**: Razorpay Payment Links & Checkout (`UPI`, `Cards`, `Net banking`, `Wallets` active; `eRupee` marked *Coming soon*) and RazorpayX Test Mode APIs (`Contacts`, `Fund Accounts`, `Payouts`, and HMAC-SHA256 verified Webhooks).
+
+---
+
+## Quick Start (Windows)
+
+Requirements: [Node.js 20+](https://nodejs.org/). No external database service is required — SQLite initializes and seeds automatically on backend startup.
+
+Double-click **`start.cmd`**, or run from PowerShell:
 
 ```powershell
 .\start.ps1
 ```
 
-Or run via npm:
-```bash
-# Terminal 1: Start Node.js API (http://localhost:8000)
+Or start backend and frontend manually in two terminals:
+
+```powershell
+# Terminal 1: Start Node.js + SQLite API (http://localhost:8000)
 npm run start:backend
 
-# Terminal 2: Start Frontend UI (http://localhost:5173)
+# Terminal 2: Start React + Vite UI (http://localhost:5173)
 npm run start:frontend
 ```
 
-The script creates `.env`, installs dependencies, migrates and seeds the database, starts the API and UI in two windows, and opens `http://localhost:5173`. Re-running it is safe.
+---
 
-Sign in with an email and the `DEMO_PASSWORD` from `.env`, plus the captcha in the image. The first time an account signs in, create a 6-digit sign-in code. Later sign-ins ask for that code after the password. The app then opens that person's own page: employees land on Overview, vendors on Invoices, Finance on Approvals, organization admins and the super admin on Organization. The sample password in `.env.example` is `LocalDemoPass123!`. After you change `.env`, from `backend/` run `python -m app.seed --reset-passwords`.
+## Project Layout
 
-## Email verification setup
-
-Sign-in codes are sent to the email address on the account and are never returned in the app or written to the server log. For Gmail, set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USE_TLS=true`, `SMTP_USE_SSL=false`, and put the sending Gmail address in both `SMTP_USERNAME` and (optionally) `MAIL_FROM`. Put a Google App Password in `SMTP_PASSWORD`; Google requires 2-Step Verification for App Passwords. Restart the backend after editing `.env`. Each account's email address must be a real mailbox that can receive mail; demo addresses ending in `@erupeer.local` are not deliverable. See [Google's Gmail SMTP settings](https://support.google.com/mail/answer/7104828) and [Google App Password help](https://support.google.com/accounts/answer/185833).
-
-## Project layout
-
+```text
+ERP_DUMMY 2/
+├── backend-node/
+│   ├── db.js                    # SQLite connection, schema & initial seeding
+│   ├── server.js                # Express app entry point (port 8000) + webhook rawBody capture
+│   ├── middleware/
+│   │   └── auth.js              # JWT authentication & role guards
+│   ├── routes/
+│   │   ├── auth.js              # Captcha, login, email MFA verification
+│   │   ├── superadmin.js        # Platform-level org & plan management
+│   │   ├── organization.js      # Org Admin: employees, departments, vendors, policies, services
+│   │   ├── admin.js             # Finance approvals, policies, budgets, transactions
+│   │   ├── company.js           # Company UI collections & synced employee records
+│   │   ├── employee.js          # Employee wallet & merchant transactions
+│   │   ├── payments.js          # Gateway config, checkout orders & Razorpay test payment links
+│   │   └── payroll.js           # RazorpayX beneficiary registration, payroll runs, payouts & webhooks
+│   ├── services/
+│   │   ├── razorpayx.js         # RazorpayX Test Mode client + HMAC webhook verifier
+│   │   └── employeeSync.js      # Designation salary mapping & encrypted beneficiary sync
+│   ├── scripts/
+│   │   └── test-razorpayx.js    # Connectivity & webhook signature self-test
+│   └── utils/
+│       ├── captchaPng.js        # Server captcha generator
+│       ├── crypto.js            # AES-256-GCM encryption & account masking utilities
+│       └── mailer.js            # SMTP email MFA sender
+├── database/
+│   └── erupee_sqlite.db         # Self-contained SQLite WAL database
+├── frontend/
+│   └── src/
+│       ├── screens/
+│       │   ├── admin/org/       # Organization Admin portal (OrgEmployees, OrgPolicies, OrgServices, etc.)
+│       │   ├── admin/           # Finance & Super Admin views
+│       │   ├── employee/        # Employee dashboard
+│       │   └── services/        # Finance Quick Actions & service flows (BillPayFlow, SecurityFlow, PayScreen, etc.)
+│       └── lib/                 # Typed API clients (auth, orgadmin, payroll, gateway, ledger)
+├── .env                         # Local configuration & RazorpayX test credentials
+├── package.json                 # Backend scripts & dependencies
+├── start.cmd / start.ps1        # One-command local launcher
 ```
-ERP_DUMMY/
-  frontend/     # React + Vite UI
-  backend/      # FastAPI app (app/), tests, requirements, .venv
-  database/     # Postgres setup, Alembic migrations
-```
 
-| Role | Login | What they do |
-| --- | --- | --- |
-| Employee | `employee@erupeer.local` | Spends a ₹30,000 travel allowance at approved merchants |
-| Finance | `finance@erupeer.local` | Approves policies, exceptions, invoices; processes expiry |
-| Organization Admin | `orgadmin@erupeer.local` | Creates employees, vendors, merchants, policies, allocations |
-| Vendor | `vendor@erupeer.local` | Submits milestone invoices against a ₹20,000 escrow |
-| Super Admin | `superadmin@erupeer.local` | Manages organizations and the simulated treasury |
+---
 
-## Five-minute demo walkthrough
+## Seeded Demo Accounts
 
-1. **Employee** → Overview → pay ₹5,000 to *Northstar Air*. It settles instantly and appears in *Recent transactions* with a signed record hash.
-2. **Employee** → pay ₹500 to *Unapproved Retail Demo*. It is **rejected** with the reason *"Merchant is not on the approved list."* Go to Transactions → *Request review* and give a justification.
-3. **Finance** → Overview → *Payment exception requests* → *Approve & settle*. All controls (identity, budget, limit, validity, merchant verification) are re-checked before the money moves.
-4. **Vendor** → Invoices & escrow → submit an invoice for ₹8,000 with a milestone description.
-5. **Finance** → Invoices & escrow → *Approve milestone* → *Release escrow*. The vendor is paid from the locked escrow.
-6. **Organization Admin** → Organization → the People and Policies lists show who has access and which rules are active. Create a policy (pick allowed merchants), then **Finance** → Approvals approves it, then **Org Admin** allocates funds against it.
-7. **Finance** → Approvals can also retire a policy (new payments stop; history stays) and **Audit log** shows who did each step. *Export CSV/PDF* is on Invoices & escrow; Overview shows *Ledger integrity: Verified*.
-8. **Password** in the top bar changes only your own sign-in (12+ characters). Demo accounts can be restored with `python -m app.seed --reset-passwords`.
+Sign in at `http://localhost:5173` using the account email, password, image captcha, and 6-digit email verification code (`backend-node/db.js`):
 
-Each role sees a short "how to use this" guide on its Overview page; hide it once you know the flow.
+| Role | Email | Default Password / Env Override | Purpose |
+| --- | --- | --- | --- |
+| Super Admin | `sannikumar1732003@gmail.com` | `SUPERADMIN_PASSWORD` | Manage organizations, plans & platform overview |
+| Organization Admin | `admin@erupee.local` | `DEMO_PASSWORD` | Manage employees, departments, vendors, services & create budget policies |
+| Finance | `spandanaindira02@gmail.com` | `FINANCE_PASSWORD` | Review/approve/reject budget policies, pay bills & execute test salary payroll |
+| Employee | `employee@erupee.local` | `DEMO_PASSWORD` | View allowances & spend at permitted merchants |
 
-## What's inside
+Additional organizations and users can be created through the UI (such as Org 2 **Sreekar** stored in SQLite).
 
-- **Backend**: FastAPI + Pydantic, SQLAlchemy 2, Alembic, PostgreSQL (`project_eru`).
-- **Controls**: password hashing (Argon2), signed JWTs, role checks, organization scoping, request throttling.
-- **Ledger**: Ed25519-signed transaction payloads, hash-linked append-only records, double-entry journal, verification that reports tampering.
-- **Policy engine**: JSON-configured checks for beneficiary, verified merchant / MCC, budget and per-transaction limits, token owner / status / expiry, and milestone approval (`backend/app/policy.py`).
-- **Workflows**: travel allowance payments with rejection reasons, one-time exception review, vendor invoices with milestone approval and escrow release / refund, token transfer between employees, expiry returns to treasury, CSV / PDF reconciliation, audit events.
-- **Frontend**: React + TypeScript (Vite), role-aware navigation, responsive layout, transaction search / filters, demo-account picker.
+---
 
-Out of scope for this PoC: real bank / RBI connectivity, subscription billing, external merchant identity verification, production key custody, WORM audit storage.
+## Current Implemented Features
 
-## Manual setup (if you prefer not to use the script)
+### 1. Authentication & Organization Isolation
+- Captcha + Password + 6-digit email MFA verification (`POST /api/auth/captcha`, `/api/auth/login`, `/api/auth/verify-mfa`).
+- JWT Bearer authentication with role checks (`super_admin`, `org_admin`, `finance`, `employee`, `vendor`).
+- Strict `organization_id` isolation across employee records, policies, transactions, payroll runs, and payout history.
+
+### 2. Organization Admin & Dynamic Service Controls
+- **Enterprise Services & Modules**: Toggling services in Org Admin automatically shows or hides corresponding service tiles in Finance **Quick Actions** and **Home** (the standalone **Utilities** tile has been removed from Quick Actions).
+- **Employee Management** (`OrgEmployees.tsx`): Create/edit/enable/disable employees, reset credentials, store encrypted bank account details, and register employees as **RazorpayX Beneficiaries (Test Mode)**.
+- **Dual-Control Maker-Checker Budget Policies**: Org Admin creates corporate allowance policies selecting specific employees and verified vendors/merchants, tracking live stage status without self-approval.
+
+### 3. Finance Dashboard, Policy Approvals & Bill Payments
+- **Policy Approvals**: Pending policies created by Org Admin appear for manual Finance review with a **View Policy** workflow where Finance can **Approve & Allocate** directly or **Reject** with a mandatory rejection reason, alongside a history of earlier approved/rejected policies.
+- **Pay Using Options** (`PayScreen.tsx`): Button selector for **UPI**, **Cards**, **Net banking**, and **Wallets** powered by Razorpay, plus **eRupee** (`Coming soon`).
+- **Drinking Water Test Payment Link Demo** (`BillPayFlow.tsx`): Includes a **Razorpay Test Payment Link (Demo)** card (`plink_U6lTbMUWvpPlOj` -> `https://razorpay.com/payment-link/plink_U6lTbMUWvpPlOj/test`) that opens Razorpay Test Checkout and verifies/records completed payments via `GET /api/payments/payment-links/:plinkId` and `POST /api/payments/payment-links/:plinkId/verify`.
+
+### 4. RazorpayX Salary Payroll (`TEST MODE ONLY`)
+Implemented in `backend-node/routes/payroll.js`, `backend-node/services/razorpayx.js`, `frontend/src/screens/services/SecurityFlow.tsx`, and `frontend/src/screens/services/Employees.tsx`:
+1. **Employee Beneficiary Registration**:
+   - Encrypts bank account numbers at rest (`v1:...` AES-256-GCM) and returns masked numbers (`••••XXXX`).
+   - Registers employees as RazorpayX Contacts (`POST /v1/contacts`) and Bank Fund Accounts (`POST /v1/fund_accounts`), preventing duplicate registrations (`409 Conflict`).
+2. **Salary Payroll Generation**:
+   - Calculates monthly gross salaries server-side from designation grades (`T1`–`E3`: ₹18,000–₹50,000).
+   - Supports multi-employee selection, payroll preview, `payroll_runs`, and `payroll_items` creation in SQLite.
+3. **Test Payout Execution**:
+   - Executes individual INR payouts via RazorpayX `POST /v1/payouts` with unique per-item `X-Payout-Idempotency` headers and atomic SQLite duplicate guards.
+   - Blocks live keys (`rzp_live_*`) or non-test mode, handles missing `RAZORPAYX_ACCOUNT_NUMBER` or API failures without fabricating payout IDs, and marks timeouts/5xx responses safely as `uncertain`.
+4. **Payout Status Tracking & Webhooks**:
+   - Tracks `pending`, `queued`, `processing`, `processed`, `failed`, `reversed`, and `uncertain`.
+   - `POST /api/webhooks/razorpayx` verifies `x-razorpay-signature` via HMAC-SHA256 over `req.rawBody` and updates SQLite `payroll_items`, `payroll_runs`, and `payout_events`.
+   - Includes manual run/item sync (`POST /api/payroll/runs/:id/sync`) and filterable payment history (`GET /api/payroll/history`).
+
+---
+
+## Environment Configuration (`.env`)
+
+Key variables used by the Node.js backend:
+
+- **Core**: `JWT_SECRET`, `ACCESS_TOKEN_MINUTES`, `DEMO_PASSWORD`, `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD`, `FINANCE_EMAIL`, `FINANCE_PASSWORD`, `BANK_ENCRYPTION_KEY` (optional override; falls back cleanly to SHA-256 of `JWT_SECRET`), `FRONTEND_ORIGIN`.
+- **SMTP Email MFA**: `MAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`, `SMTP_USE_SSL`.
+- **RazorpayX (Test Mode)**:
+  - `RAZORPAYX_KEY_ID` (`rzp_test_...`)
+  - `RAZORPAYX_KEY_SECRET`
+  - `RAZORPAYX_MODE=test`
+  - `RAZORPAYX_ACCOUNT_NUMBER` *(required to execute `/v1/payouts`; must be an activated RazorpayX Test Mode virtual/current account number from `x.razorpay.com`)*
+  - `RAZORPAYX_WEBHOOK_SECRET` *(required for `/api/webhooks/razorpayx` HMAC-SHA256 verification)*
+
+---
+
+## Testing & Verification Commands
 
 ```powershell
-Copy-Item .env.example .env          # then set JWT_SECRET (and optionally DEMO_PASSWORD)
-.\database\setup_postgres.ps1       # create role/DB, migrate, seed (or use Docker Compose)
-py -3.11 -m venv backend\.venv
-.\backend\.venv\Scripts\Activate.ps1
-python -m pip install -r backend\requirements.txt
-Set-Location backend
-uvicorn app.main:app --reload        # API on http://localhost:8000  (docs at /docs)
+# 1. Verify RazorpayX Test API connection & webhook signature guard
+node backend-node/scripts/test-razorpayx.js
+
+# 2. Type-check and build the React + TypeScript frontend
+npm --prefix frontend run build
+
+# 3. Check backend API health
+curl.exe http://localhost:8000/api/health
 ```
 
-Second window:
-
-```powershell
-Set-Location .\frontend
-npm install
-npm run dev                          # UI on http://localhost:5173
-```
-
-## Tests
-
-```powershell
-Set-Location .\backend; python -m pytest
-Set-Location .\frontend; npm run build
-```
+---
 
 ## Troubleshooting
 
-| Symptom | Fix |
+| Symptom | Resolution |
 | --- | --- |
-| **"Email or password is incorrect"** for a demo account | The DB was seeded with a different `DEMO_PASSWORD` than the one now in `.env`. From `backend/` run `python -m app.seed --reset-passwords` (or `.\start.ps1 -ResetPasswords`). |
-| **"Cannot reach the API"** banner in the UI | The backend isn't running. From `backend/` start `uvicorn app.main:app --reload` (or re-run `start.ps1`). |
-| API fails on start with a PostgreSQL connection error | Start PostgreSQL / run `.\database\setup_postgres.ps1`, and confirm `DATABASE_URL` in `.env` points at `project_eru`. |
-| `Set DEMO_PASSWORD to a local password of at least 12 characters` | Edit `DEMO_PASSWORD` in `.env`. |
-| `Port 5173 is already in use` / `8000 in use` | Close the other process, or run `npm run dev -- --port 5174` and set `VITE_API_URL` accordingly. |
-| `start.ps1 cannot be loaded because running scripts is disabled` | Use `start.cmd`, or run `powershell -ExecutionPolicy Bypass -File .\start.ps1`. |
-| Want to start from a clean slate | Stop the API, drop and recreate DB `project_eru` (or run `.\database\setup_postgres.ps1` after drop), then `python -m app.seed` from `backend/`. |
-
-## Simulation and operational notes
-
-- Transactions, including rejected attempts, refunds and expiry returns, are never deleted; corrections are compensating entries.
-- Expiry processing is triggered explicitly by Finance ("Process expired balances") and is safe to repeat.
-- The Ed25519 signing key is generated at `SIGNING_KEY_PATH` on first use. Deleting it will make existing ledger records fail verification (by design).
-- Do not put real personal, financial or credential data into this demo. Configure TLS, managed secrets, durable audit storage, monitoring and a formal security review before any production use.
+| `RAZORPAYX_ACCOUNT_NUMBER is missing from .env` on salary payout | Open **x.razorpay.com** in **Test Mode** -> activate RazorpayX if not yet enabled -> copy your Test Mode account number under *My Account & Settings -> Banking*, add `RAZORPAYX_ACCOUNT_NUMBER=...` to `.env`, and restart `node backend-node/server.js`. |
+| `/v1/payouts` returns `Access to requested resource not available` or `400` | Your `rzp_test_*` keys come from standard Razorpay PG and need **RazorpayX Payouts** enabled on `x.razorpay.com`. Standard Payment Links (`plink_*`) and `/contacts` / `/fund_accounts` work independently. |
+| Frontend cannot reach API (`localhost:8000`) | Start the backend with `npm run start:backend` and verify `http://localhost:8000/api/health` returns `{"status":"ok"}`. |
+| Drinking Water Payment Link says `created` on Verify | Click **Pay via Razorpay Test Link ↗**, complete checkout in Razorpay Test Mode first, then click **Verify & Record Test Payment**. |
+| `start.ps1` blocked by PowerShell execution policy | Run `start.cmd` or `powershell -ExecutionPolicy Bypass -File .\start.ps1`. |

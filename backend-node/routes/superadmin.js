@@ -37,12 +37,54 @@ function putRecord(orgId, collection, recordId, data) {
 
 // GET /api/superadmin/dashboard-stats
 router.get('/dashboard-stats', (req, res) => {
-  const orgs = db.prepare('SELECT status, created_at FROM organizations').all();
+  const orgs = db.prepare('SELECT id, name, plan, status, created_at FROM organizations ORDER BY created_at ASC').all();
   const totalOrgs = orgs.length;
   const activeOrgs = orgs.filter(o => o.status === 'active').length;
   const pendingOrgs = orgs.filter(o => o.status === 'pending' || o.status === 'under_review').length;
   const suspendedOrgs = orgs.filter(o => o.status === 'suspended').length;
   const totalUsers = db.prepare('SELECT COUNT(*) as count FROM users').get().count;
+  const txCount = db.prepare('SELECT COUNT(*) as count FROM transactions').get().count;
+  const payReqCount = db.prepare("SELECT COUNT(*) as count FROM new_ui_records WHERE collection = 'payment_requests'").get().count;
+  const totalTransactions = txCount + payReqCount;
+
+  // Compute dynamic trailing 6-month onboarding series from actual organizations.created_at in SQLite
+  const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const now = new Date();
+  const monthBuckets = [];
+  for (let offset = 5; offset >= 0; offset -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const key = `${yyyy}-${mm}`;
+    monthBuckets.push({
+      monthKey: key,
+      month: MONTH_NAMES[d.getMonth()],
+      fullLabel: `${MONTH_NAMES[d.getMonth()]} ${yyyy}`,
+      count: 0,
+      cumulativeCount: 0
+    });
+  }
+
+  const bucketByKey = new Map(monthBuckets.map(b => [b.monthKey, b]));
+  for (const org of orgs) {
+    const createdStr = String(org.created_at || '');
+    const ym = createdStr.slice(0, 7); // e.g. '2026-12'
+    if (bucketByKey.has(ym)) {
+      bucketByKey.get(ym).count += 1;
+    }
+  }
+
+  for (const bucket of monthBuckets) {
+    bucket.cumulativeCount = orgs.filter(o => String(o.created_at || '').slice(0, 7) <= bucket.monthKey).length;
+  }
+
+  // Real plan counts from organizations table
+  const planCounts = new Map([['PoC', 0], ['Starter', 0], ['Enterprise', 0]]);
+  for (const org of orgs) {
+    const p = org.plan || 'PoC';
+    planCounts.set(p, (planCounts.get(p) || 0) + 1);
+  }
+  const planDistribution = Array.from(planCounts.entries()).map(([plan, count]) => ({ plan, count }));
 
   res.json({
     metrics: {
@@ -54,42 +96,30 @@ router.get('/dashboard-stats', (req, res) => {
       expiredSubscriptions: 0,
       totalRegisteredUsers: totalUsers,
       pendingUserApprovals: 0,
-      totalTransactions: 124,
-      platformActivityScore: 94
+      totalTransactions,
+      platformActivityScore: totalOrgs > 0 ? Math.round((activeOrgs / totalOrgs) * 100) : 0
     },
     charts: {
-      onboardingTrends: [
-        { month: 'Jul', count: 1 },
-        { month: 'Aug', count: 2 },
-        { month: 'Sep', count: 2 },
-        { month: 'Oct', count: 3 },
-        { month: 'Nov', count: totalOrgs }
-      ],
+      onboardingTrends: monthBuckets,
       activeVsSuspended: {
         active: activeOrgs,
         suspended: suspendedOrgs,
         pending: pendingOrgs,
         expired: 0
       },
-      planDistribution: [
-        { plan: 'PoC', count: activeOrgs },
-        { plan: 'Starter', count: 0 },
-        { plan: 'Enterprise', count: 0 }
-      ],
-      expiryTrends: [{ label: 'Next 30 Days', count: 0 }, { label: 'Next 60 Days', count: 1 }],
-      organizationActivity: [{ month: 'Nov', activeCount: activeOrgs }],
-      transactionTrends: [{ month: 'Nov', volumePaise: 45000000, count: 124 }]
+      planDistribution,
+      expiryTrends: [{ label: 'Next 30 Days', count: 0 }, { label: 'Next 60 Days', count: 0 }],
+      organizationActivity: monthBuckets.map(b => ({ month: b.month, activeCount: activeOrgs })),
+      transactionTrends: []
     },
-    recentActivities: [
-      {
-        id: '1',
-        action: 'organization.login',
-        title: 'Organization Signed In',
-        description: 'Northstar Demo Organization signed in successfully',
-        time: 'Just now',
-        companyName: 'Northstar Demo Organization'
-      }
-    ],
+    recentActivities: orgs.slice(-5).reverse().map((o) => ({
+      id: String(o.id),
+      action: 'organization.onboarded',
+      title: 'Organization Registered',
+      description: `${o.name} (${o.plan || 'PoC'})`,
+      time: o.created_at,
+      companyName: o.name
+    })),
     pendingOnboarding: [],
     subscriptionsNearingExpiry: []
   });
@@ -583,33 +613,390 @@ router.post('/admins/:id/toggle-status', (req, res) => {
   res.json({ ok: true, status });
 });
 
-// GET /api/superadmin/audit
-router.get('/audit', (req, res) => {
-  const rows = db.prepare('SELECT * FROM audit_events ORDER BY id DESC LIMIT 100').all();
-  res.json({
-    logs: rows.map(r => ({
-      id: String(r.id),
+function parseSafeJson(str) {
+  try {
+    return JSON.parse(str);
+  } catch {
+    return null;
+  }
+}
+
+function buildPlatformAuditLogs({ search = '', companyId = '', action = '', limit = 100 }) {
+  const orgRows = db.prepare('SELECT id, name, plan, status, created_at FROM organizations').all();
+  const orgById = new Map(orgRows.map((o) => [Number(o.id), o]));
+
+  const userRows = db.prepare('SELECT id, email, role, organization_id FROM users').all();
+  const userById = new Map(userRows.map((u) => [Number(u.id), u]));
+  const actorByOrgRole = new Map();
+  for (const u of userRows) {
+    if (u.organization_id && !actorByOrgRole.has(`${u.organization_id}:${u.role}`)) {
+      actorByOrgRole.set(`${u.organization_id}:${u.role}`, u.email);
+    }
+  }
+  const superAdminUser = userRows.find((u) => u.role === 'super_admin');
+
+  const logs = [];
+  const seenOrgOnboard = new Set();
+
+  // 1. Direct audit_events rows joined with organizations and users
+  const auditRows = db.prepare('SELECT * FROM audit_events ORDER BY id DESC LIMIT 300').all();
+  for (const r of auditRows) {
+    const org = r.organization_id ? orgById.get(Number(r.organization_id)) : null;
+    const actor = r.actor_id ? userById.get(Number(r.actor_id)) : null;
+    if (r.action === 'organization.onboarded' && r.organization_id) {
+      seenOrgOnboard.add(Number(r.organization_id));
+    }
+    logs.push({
+      id: `audit_${r.id}`,
       company_id: r.organization_id ? String(r.organization_id) : null,
-      company_name: 'System',
-      actor_email: 'admin',
+      company_name: org ? org.name : 'Platform Core',
+      user_email: actor ? actor.email : (superAdminUser?.email || 'Super Admin'),
+      actor_email: actor ? actor.email : (superAdminUser?.email || 'Super Admin'),
       action: r.action,
-      entity_type: r.object_type,
-      entity_id: r.object_id,
+      entity_type: r.object_type || 'system',
+      entity_id: r.object_id || '',
+      after_json: r.details || '',
       ip: '127.0.0.1',
       user_agent: 'Console',
       created_at: r.created_at
-    }))
+    });
+  }
+
+  // 2. Include seeded/existing organizations not already in audit_events
+  for (const o of orgRows) {
+    if (seenOrgOnboard.has(Number(o.id))) continue;
+    logs.push({
+      id: `org_${o.id}`,
+      company_id: String(o.id),
+      company_name: o.name,
+      user_email: superAdminUser?.email || 'Super Admin',
+      actor_email: superAdminUser?.email || 'Super Admin',
+      action: 'organization.onboarded',
+      entity_type: 'organization',
+      entity_id: String(o.id),
+      after_json: JSON.stringify({ name: o.name, plan: o.plan || 'PoC', status: o.status }),
+      ip: '127.0.0.1',
+      user_agent: 'Console',
+      created_at: o.created_at
+    });
+  }
+
+  // 3. Corporate policies
+  const policyRows = db.prepare('SELECT id, organization_id, name, policy_type, requested_amount_paise, status, created_at FROM policies').all();
+  for (const p of policyRows) {
+    const org = p.organization_id ? orgById.get(Number(p.organization_id)) : null;
+    const actorEmail = actorByOrgRole.get(`${p.organization_id}:org_admin`) || 'Org Admin';
+    logs.push({
+      id: `pol_${p.id}`,
+      company_id: p.organization_id ? String(p.organization_id) : null,
+      company_name: org ? org.name : 'Organization',
+      user_email: actorEmail,
+      actor_email: actorEmail,
+      action: 'policy.created',
+      entity_type: 'policy',
+      entity_id: `POL-${String(p.id).padStart(4, '0')}`,
+      after_json: JSON.stringify({
+        name: p.name,
+        type: p.policy_type || 'Corporate Allowance',
+        requested: `₹${Math.round((Number(p.requested_amount_paise) || 0) / 100).toLocaleString('en-IN')}`,
+        status: p.status
+      }),
+      ip: '127.0.0.1',
+      user_agent: 'Console',
+      created_at: p.created_at
+    });
+  }
+
+  // 4. Payment requests (bills, rent, water, vendor payments)
+  const payReqRows = db.prepare("SELECT id, organization_id, record_id, data, updated_at FROM new_ui_records WHERE collection = 'payment_requests'").all();
+  for (const row of payReqRows) {
+    const d = parseSafeJson(row.data);
+    if (!d) continue;
+    const org = row.organization_id ? orgById.get(Number(row.organization_id)) : null;
+    const financeEmail = actorByOrgRole.get(`${row.organization_id}:finance`) || actorByOrgRole.get(`${row.organization_id}:org_admin`) || 'Finance';
+    const act =
+      d.status === 'success'
+        ? 'payment.paid'
+        : d.status === 'rejected'
+          ? 'payment.reject'
+          : d.status === 'approved'
+            ? 'payment.approve'
+            : 'payment.create';
+    logs.push({
+      id: `pay_${row.id}`,
+      company_id: row.organization_id ? String(row.organization_id) : null,
+      company_name: org ? org.name : 'Organization',
+      user_email: financeEmail,
+      actor_email: financeEmail,
+      action: act,
+      entity_type: 'payment',
+      entity_id: String(d.id || row.record_id),
+      after_json: JSON.stringify({
+        service: d.serviceLabel || d.serviceId,
+        payee: d.payeeName,
+        amount: `₹${((Number(d.totalPaise) || 0) / 100).toLocaleString('en-IN')}`,
+        status: d.status,
+        ...(d.gatewayPaymentId ? { paymentId: d.gatewayPaymentId } : {})
+      }),
+      ip: '127.0.0.1',
+      user_agent: 'Checkout',
+      created_at: d.updatedAt || d.createdAt || row.updated_at
+    });
+  }
+
+  // 5. Payroll & RazorpayX payout events
+  const payoutRows = db.prepare('SELECT id, organization_id, payroll_run_id, razorpay_payout_id, event_type, status, payload_json, created_at FROM payout_events ORDER BY id DESC LIMIT 150').all();
+  for (const e of payoutRows) {
+    const org = e.organization_id ? orgById.get(Number(e.organization_id)) : null;
+    const financeEmail = actorByOrgRole.get(`${e.organization_id}:finance`) || 'Finance / RazorpayX';
+    const payloadObj = parseSafeJson(e.payload_json) || {};
+    const detailsObj = {
+      status: e.status || payloadObj.status,
+      ...(payloadObj.run_code ? { run: payloadObj.run_code } : {}),
+      ...(payloadObj.employee_count ? { employees: payloadObj.employee_count } : {}),
+      ...(payloadObj.description ? { note: payloadObj.description } : {})
+    };
+    logs.push({
+      id: `pout_ev_${e.id}`,
+      company_id: e.organization_id ? String(e.organization_id) : null,
+      company_name: org ? org.name : 'Organization',
+      user_email: financeEmail,
+      actor_email: financeEmail,
+      action: e.event_type,
+      entity_type: 'payroll',
+      entity_id: e.razorpay_payout_id || (e.payroll_run_id ? `RUN-${e.payroll_run_id}` : String(e.id)),
+      after_json: JSON.stringify(detailsObj),
+      ip: '127.0.0.1',
+      user_agent: 'RazorpayX',
+      created_at: e.created_at
+    });
+  }
+
+  // Sort newest-first
+  logs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+  // Apply filters
+  const q = String(search || '').trim().toLowerCase();
+  const orgFilter = String(companyId || '').trim();
+  const actFilter = String(action || '').trim().toLowerCase();
+
+  const filtered = logs.filter((l) => {
+    if (orgFilter && String(l.company_id || '') !== orgFilter) return false;
+    if (actFilter && String(l.action || '').toLowerCase() !== actFilter) return false;
+    if (q) {
+      const hay = `${l.action} ${l.company_name} ${l.user_email} ${l.entity_type} ${l.entity_id} ${l.after_json}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
   });
+
+  return filtered.slice(0, Number(limit) || 100);
+}
+
+// GET /api/superadmin/audit
+router.get('/audit', (req, res) => {
+  const logs = buildPlatformAuditLogs({
+    search: req.query.search,
+    companyId: req.query.companyId,
+    action: req.query.action,
+    limit: req.query.limit || 100
+  });
+  res.json({ logs });
 });
 
 // GET /api/superadmin/audit/export
 router.get('/audit/export', (req, res) => {
-  const rows = db.prepare('SELECT * FROM audit_events ORDER BY id DESC LIMIT 500').all();
-  const header = 'id,organization_id,action,object_type,object_id,created_at';
-  const lines = rows.map(r => `${r.id},${r.organization_id || ''},${r.action},${r.object_type || ''},${r.object_id || ''},${r.created_at}`);
+  const logs = buildPlatformAuditLogs({
+    search: req.query.search,
+    companyId: req.query.companyId,
+    action: req.query.action,
+    limit: req.query.limit || 500
+  });
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const header = ['Timestamp', 'Action', 'Organization', 'Actor Email', 'Entity Type', 'Entity ID', 'Details'].map(esc).join(',');
+  const lines = logs.map((l) =>
+    [l.created_at, l.action, l.company_name, l.user_email, l.entity_type, l.entity_id, l.after_json].map(esc).join(',')
+  );
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="platform-audit-log.csv"');
   res.send([header, ...lines].join('\n'));
+});
+
+// GET /api/superadmin/tickets
+router.get('/tickets', (req, res) => {
+  const rows = db.prepare(`
+    SELECT r.id AS row_id, r.organization_id, r.record_id, r.data, r.created_at, r.updated_at,
+           o.name AS organization_name
+    FROM new_ui_records r
+    LEFT JOIN organizations o ON o.id = r.organization_id
+    WHERE r.collection = 'support_tickets'
+    ORDER BY r.updated_at DESC, r.id DESC
+  `).all();
+
+  const allTickets = [];
+  for (const row of rows) {
+    const d = parseSafeJson(row.data);
+    if (!d) continue;
+    const status = String(d.status || 'open').toLowerCase();
+    const priority = String(d.priority || 'normal').toLowerCase();
+    allTickets.push({
+      id: d.id || row.record_id,
+      ticket_number: d.ticket_number || row.record_id,
+      company_id: String(row.organization_id),
+      company_name: row.organization_name || `Organization #${row.organization_id}`,
+      subject: d.subject || 'Support Inquiry',
+      category: d.category || 'General',
+      priority,
+      message: d.message || '',
+      status,
+      user_email: d.user_email || '',
+      resolution_note: d.resolution_note || '',
+      resolved_by: d.resolved_by || '',
+      resolved_at: d.resolved_at || null,
+      created_at: d.created_at || row.created_at,
+      updated_at: d.updated_at || row.updated_at
+    });
+  }
+
+  const summary = {
+    total: allTickets.length,
+    open: allTickets.filter((t) => t.status === 'open').length,
+    in_progress: allTickets.filter((t) => t.status === 'in_progress').length,
+    resolved: allTickets.filter((t) => t.status === 'resolved').length
+  };
+
+  const statusFilter = String(req.query.status || '').trim().toLowerCase();
+  const priorityFilter = String(req.query.priority || '').trim().toLowerCase();
+  const companyFilter = String(req.query.companyId || '').trim();
+  const searchQuery = String(req.query.search || '').trim().toLowerCase();
+
+  const tickets = allTickets.filter((t) => {
+    if (statusFilter && t.status !== statusFilter) return false;
+    if (priorityFilter && t.priority !== priorityFilter) return false;
+    if (companyFilter && t.company_id !== companyFilter) return false;
+    if (searchQuery) {
+      const hay = `${t.ticket_number} ${t.subject} ${t.category} ${t.message} ${t.user_email} ${t.company_name} ${t.resolution_note}`.toLowerCase();
+      if (!hay.includes(searchQuery)) return false;
+    }
+    return true;
+  });
+
+  res.json({ tickets, summary });
+});
+
+function handleUpdatePlatformTicket(req, res, forcedStatus = null) {
+  const ticketId = String(req.params.id || '').trim();
+  if (!ticketId) {
+    return res.status(400).json({ error: 'Ticket ID is required' });
+  }
+
+  const row = db.prepare(`
+    SELECT r.id AS row_id, r.organization_id, r.record_id, r.data, r.created_at,
+           o.name AS organization_name
+    FROM new_ui_records r
+    LEFT JOIN organizations o ON o.id = r.organization_id
+    WHERE r.collection = 'support_tickets' AND r.record_id = ?
+  `).get(ticketId);
+
+  if (!row) {
+    return res.status(404).json({ error: 'Support ticket not found' });
+  }
+
+  const existing = parseSafeJson(row.data) || {};
+  const rawStatus = forcedStatus || req.body.status || existing.status || 'open';
+  const nextStatus = String(rawStatus).trim().toLowerCase();
+  if (!['open', 'in_progress', 'resolved'].includes(nextStatus)) {
+    return res.status(400).json({ error: 'Invalid status. Expected open, in_progress, or resolved.' });
+  }
+
+  const hasResolutionNoteField = Object.prototype.hasOwnProperty.call(req.body || {}, 'resolution_note');
+  const nextResolutionNote = hasResolutionNoteField
+    ? String(req.body.resolution_note || '').trim()
+    : String(existing.resolution_note || '').trim();
+
+  if (nextStatus === 'resolved' && !nextResolutionNote) {
+    return res.status(400).json({ error: 'Please provide a resolution note when marking a ticket resolved.' });
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedData = {
+    ...existing,
+    id: existing.id || row.record_id,
+    ticket_number: existing.ticket_number || row.record_id,
+    status: nextStatus,
+    resolution_note: nextResolutionNote,
+    resolved_by: nextStatus === 'resolved' ? req.user.email : (nextStatus === 'in_progress' ? req.user.email : ''),
+    resolved_at: nextStatus === 'resolved' ? (existing.resolved_at || nowIso) : null,
+    updated_at: nowIso
+  };
+
+  db.prepare(`
+    UPDATE new_ui_records
+    SET data = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(JSON.stringify(updatedData), row.row_id);
+
+  db.prepare(`
+    INSERT INTO audit_events (organization_id, actor_id, action, object_type, object_id, details)
+    VALUES (?, ?, ?, 'support_ticket', ?, ?)
+  `).run(
+    row.organization_id,
+    req.user.id || null,
+    nextStatus === 'resolved' ? 'ticket.resolved' : 'ticket.updated',
+    row.record_id,
+    JSON.stringify({
+      subject: updatedData.subject || 'Support Inquiry',
+      status: nextStatus,
+      resolution_note: nextResolutionNote
+    })
+  );
+
+  const targetUser = updatedData.user_email
+    ? db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(updatedData.user_email)
+    : db.prepare("SELECT id FROM users WHERE organization_id = ? AND role = 'org_admin' LIMIT 1").get(row.organization_id);
+
+  if (targetUser) {
+    db.prepare(`
+      INSERT INTO notifications (user_id, title, message, type)
+      VALUES (?, ?, ?, ?)
+    `).run(
+      targetUser.id,
+      `Support Ticket ${updatedData.ticket_number} ${nextStatus === 'resolved' ? 'Resolved' : 'Updated'}`,
+      nextResolutionNote || `Ticket status changed to ${nextStatus.replace('_', ' ')}`,
+      nextStatus === 'resolved' ? 'success' : 'info'
+    );
+  }
+
+  return res.json({
+    success: true,
+    ticket: {
+      id: updatedData.id,
+      ticket_number: updatedData.ticket_number,
+      company_id: String(row.organization_id),
+      company_name: row.organization_name || `Organization #${row.organization_id}`,
+      subject: updatedData.subject || 'Support Inquiry',
+      category: updatedData.category || 'General',
+      priority: String(updatedData.priority || 'normal').toLowerCase(),
+      message: updatedData.message || '',
+      status: updatedData.status,
+      user_email: updatedData.user_email || '',
+      resolution_note: updatedData.resolution_note || '',
+      resolved_by: updatedData.resolved_by || '',
+      resolved_at: updatedData.resolved_at || null,
+      created_at: updatedData.created_at || row.created_at,
+      updated_at: updatedData.updated_at
+    }
+  });
+}
+
+// PATCH /api/superadmin/tickets/:id
+router.patch('/tickets/:id', (req, res) => {
+  return handleUpdatePlatformTicket(req, res, null);
+});
+
+// POST /api/superadmin/tickets/:id/resolve
+router.post('/tickets/:id/resolve', (req, res) => {
+  return handleUpdatePlatformTicket(req, res, 'resolved');
 });
 
 // POST /api/superadmin/validate-identifiers

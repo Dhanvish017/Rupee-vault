@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import AvatarMenu from "../../components/AvatarMenu";
 import EmployeeSidebar, { type EmployeePage } from "./EmployeeSidebar";
 import EmployeeOverviewTab from "./pages/EmployeeOverview";
 import EmployeePolicies from "./pages/EmployeePolicies";
@@ -12,9 +13,7 @@ import EmployeeSupport from "./pages/EmployeeSupport";
 import EmployeeContactUs from "./pages/EmployeeContactUs";
 
 import {
-  BellIcon,
   HamburgerMenuIcon,
-  CloseIcon,
   WalletIcon,
   SearchIcon,
   GearIcon,
@@ -23,18 +22,19 @@ import {
   employeeApi,
   type EmployeeOverview,
   type EmployeeProfile,
-  type EmployeeNotification,
 } from "../../lib/employee";
 import { formatINR } from "../../lib/orgadmin";
 
 interface EmployeeDashboardProps {
   onSignOut: () => void;
   userName?: string;
+  userEmail?: string;
 }
 
 export default function EmployeeDashboard({
   onSignOut,
   userName = "Employee",
+  userEmail,
 }: EmployeeDashboardProps) {
   const [page, setPage] = useState<EmployeePage>("overview");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -46,19 +46,13 @@ export default function EmployeeDashboard({
   const [profile, setProfile] = useState<EmployeeProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailures, setLoadFailures] = useState<string[]>([]);
-  const [notificationsUnavailable, setNotificationsUnavailable] = useState(false);
-
-  // Notification dropdown
-  const [notifications, setNotifications] = useState<EmployeeNotification[]>([]);
-  const [showNotifDropdown, setShowNotifDropdown] = useState(false);
 
   const loadAllData = useCallback(async () => {
     setLoading(true);
     // Promise.allSettled never rejects, so inspect every result explicitly.
-    const [overviewRes, profileRes, notifRes] = await Promise.allSettled([
+    const [overviewRes, profileRes] = await Promise.allSettled([
       employeeApi.getOverview(),
       employeeApi.getProfile(),
-      employeeApi.getNotifications(),
     ]);
 
     const failures: string[] = [];
@@ -77,15 +71,6 @@ export default function EmployeeDashboard({
       failures.push("profile");
     }
 
-    if (notifRes.status === "fulfilled" && Array.isArray(notifRes.value?.notifications)) {
-      setNotifications(notifRes.value.notifications);
-      setNotificationsUnavailable(false);
-    } else {
-      setNotifications([]);
-      setNotificationsUnavailable(true);
-      failures.push("notifications");
-    }
-
     setLoadFailures(failures);
     setLoading(false);
   }, []);
@@ -100,7 +85,6 @@ export default function EmployeeDashboard({
     setMobileNavOpen(false);
   };
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
   const displayName = profile?.name || userName;
   const initials = displayName
     .split(" ")
@@ -109,13 +93,6 @@ export default function EmployeeDashboard({
     .slice(0, 2)
     .toUpperCase() || "EM";
 
-  const searchTerm = searchQuery.trim().toLowerCase();
-  const visibleNotifications = notifications.filter(
-    (n) =>
-      !searchTerm ||
-      n.title.toLowerCase().includes(searchTerm) ||
-      n.message.toLowerCase().includes(searchTerm)
-  );
   const availableBalance = overviewData?.metrics?.available_balance_paise;
 
   const hour = new Date().getHours();
@@ -168,120 +145,6 @@ export default function EmployeeDashboard({
                 />
               </div>
 
-              {/* Notification Bell Dropdown */}
-              <div style={{ position: "relative" }}>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label="Notifications"
-                  onClick={() => setShowNotifDropdown(!showNotifDropdown)}
-                  style={{ position: "relative" }}
-                >
-                  <BellIcon size={20} />
-                  {unreadCount > 0 && (
-                    <span
-                      style={{
-                        position: "absolute",
-                        top: 2,
-                        right: 2,
-                        width: 16,
-                        height: 16,
-                        borderRadius: "50%",
-                        background: "#ef4444",
-                        color: "#ffffff",
-                        fontSize: "9px",
-                        fontWeight: 700,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        border: "2px solid #ffffff",
-                      }}
-                    >
-                      {unreadCount > 9 ? "9+" : unreadCount}
-                    </span>
-                  )}
-                </button>
-
-                {showNotifDropdown && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      right: 0,
-                      top: "42px",
-                      width: "320px",
-                      background: "#ffffff",
-                      borderRadius: "12px",
-                      boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.15)",
-                      border: "1px solid #e2e8f0",
-                      padding: "16px",
-                      zIndex: 50,
-                      color: "#1e293b",
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                      <strong style={{ fontSize: "14px", color: "#1e1b4b" }}>
-                        Notifications ({unreadCount} unread)
-                      </strong>
-                      <button
-                        type="button"
-                        onClick={() => setShowNotifDropdown(false)}
-                        style={{ border: "none", background: "transparent", color: "#64748b", cursor: "pointer" }}
-                      >
-                        <CloseIcon size={16} />
-                      </button>
-                    </div>
-
-                    <div style={{ maxHeight: "240px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "8px" }}>
-                      {notificationsUnavailable ? (
-                        <div style={{ fontSize: "12px", color: "#991b1b", textAlign: "center", padding: "16px 0" }}>
-                          Notifications unavailable. Use Retry in the banner below.
-                        </div>
-                      ) : visibleNotifications.length === 0 ? (
-                        <div style={{ fontSize: "12px", color: "#64748b", textAlign: "center", padding: "16px 0" }}>
-                          {searchTerm ? `No notifications match “${searchQuery.trim()}”.` : "No notifications."}
-                        </div>
-                      ) : (
-                        visibleNotifications.slice(0, 5).map((n) => (
-                          <div
-                            key={n.id}
-                            style={{
-                              padding: "8px 10px",
-                              borderRadius: "6px",
-                              background: n.read ? "#f8fafc" : "#f0fdf4",
-                              fontSize: "12px",
-                              borderBottom: "1px solid #f1f5f9",
-                            }}
-                          >
-                            <div style={{ fontWeight: 600, color: "#1e1b4b" }}>{n.title}</div>
-                            <div style={{ color: "#475569", marginTop: "2px" }}>{n.message}</div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-
-                    <div style={{ marginTop: "12px", paddingTop: "8px", borderTop: "1px solid #f1f5f9", textAlign: "center" }}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotifDropdown(false);
-                          handleNavigate("notifications");
-                        }}
-                        style={{
-                          border: "none",
-                          background: "transparent",
-                          color: "#6366f1",
-                          fontSize: "12px",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        View All Notifications &rarr;
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
               {/* Quick Settings icon */}
               <button
                 type="button"
@@ -292,20 +155,17 @@ export default function EmployeeDashboard({
                 <GearIcon size={20} />
               </button>
 
-              {/* Avatar circle */}
-              <div
-                className="avatar"
-                aria-label="Employee Profile"
-                onClick={() => handleNavigate("profile")}
-                style={{ cursor: "pointer" }}
-              >
-                {initials}
-              </div>
-
-              {/* Sign out */}
-              <button type="button" className="hero__logout" onClick={onSignOut}>
-                Sign out
-              </button>
+              {/* Avatar popup menu */}
+              <AvatarMenu
+                initials={initials}
+                name={profile?.name || userName}
+                email={profile?.email || userEmail}
+                roleLabel="Employee"
+                onOpenProfile={() => handleNavigate("profile")}
+                profileLabel="My profile"
+                onLogout={onSignOut}
+                ariaLabel="Employee Account Menu"
+              />
             </div>
           </div>
 

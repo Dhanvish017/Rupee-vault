@@ -1,5 +1,206 @@
+import { useState } from "react";
 import { LoadError, type AdminPage } from "../AdminDashboard";
 import type { SuperAdminDashboardStats } from "../../../lib/superadmin";
+
+type TrendPoint = SuperAdminDashboardStats["charts"]["onboardingTrends"][number];
+
+function OnboardingLineChart({ data }: { data: TrendPoint[] }) {
+  const [seriesMode, setSeriesMode] = useState<"monthly" | "cumulative">("monthly");
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+
+  if (data.length === 0) {
+    return <p style={{ color: "var(--ink-soft)" }}>No historical onboarding records yet.</p>;
+  }
+
+  const width = 560;
+  const height = 220;
+  const padLeft = 36;
+  const padRight = 24;
+  const padTop = 22;
+  const padBottom = 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const values = data.map((d) =>
+    seriesMode === "cumulative" ? (d.cumulativeCount ?? d.count) : d.count
+  );
+  const rawMax = Math.max(...values, 1);
+  const yMax = Math.max(rawMax, 2);
+
+  const points = data.map((d, idx) => {
+    const val = values[idx];
+    const x = data.length === 1 ? padLeft + plotW / 2 : padLeft + (idx / (data.length - 1)) * plotW;
+    const y = padTop + plotH - (val / yMax) * plotH;
+    return { ...d, value: val, x, y, idx };
+  });
+
+  const linePath = points
+    .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+    .join(" ");
+
+  const areaPath =
+    points.length > 0
+      ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${points[0].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`
+      : "";
+
+  const activeIdx = hoveredIndex !== null && points[hoveredIndex] ? hoveredIndex : points.length - 1;
+  const activePoint = points[activeIdx];
+
+  const yTicks = Array.from(new Set([0, Math.round(yMax / 2), yMax])).sort((a, b) => a - b);
+
+  return (
+    <div style={{ marginTop: "0.75rem" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+        <div style={{ display: "inline-flex", background: "#f1f5f9", padding: 3, borderRadius: 999 }}>
+          <button
+            type="button"
+            onClick={() => setSeriesMode("monthly")}
+            style={{
+              border: 0,
+              borderRadius: 999,
+              padding: "4px 12px",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+              background: seriesMode === "monthly" ? "#4f46e5" : "transparent",
+              color: seriesMode === "monthly" ? "#fff" : "#475569",
+            }}
+          >
+            New / Month
+          </button>
+          <button
+            type="button"
+            onClick={() => setSeriesMode("cumulative")}
+            style={{
+              border: 0,
+              borderRadius: 999,
+              padding: "4px 12px",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+              background: seriesMode === "cumulative" ? "#4f46e5" : "transparent",
+              color: seriesMode === "cumulative" ? "#fff" : "#475569",
+            }}
+          >
+            Total Orgs
+          </button>
+        </div>
+
+        {activePoint && (
+          <div
+            style={{
+              fontSize: 12,
+              background: "#eef2ff",
+              color: "#312e81",
+              padding: "4px 10px",
+              borderRadius: 999,
+              fontWeight: 600,
+            }}
+          >
+            {activePoint.fullLabel || activePoint.month}:{" "}
+            <strong>
+              {activePoint.value} {seriesMode === "cumulative" ? "total" : activePoint.value === 1 ? "org" : "orgs"}
+            </strong>
+          </div>
+        )}
+      </div>
+
+      <div style={{ position: "relative", width: "100%" }}>
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          style={{ width: "100%", height: "auto", display: "block", overflow: "visible" }}
+          role="img"
+          aria-label="Organization onboarding line graph"
+        >
+          <defs>
+            <linearGradient id="onboardAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#5b6cf0" stopOpacity="0.32" />
+              <stop offset="100%" stopColor="#5b6cf0" stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+
+          {yTicks.map((tick) => {
+            const ty = padTop + plotH - (tick / yMax) * plotH;
+            return (
+              <g key={tick}>
+                <line x1={padLeft} y1={ty} x2={width - padRight} y2={ty} stroke="#e2e8f0" strokeDasharray="3 4" />
+                <text x={padLeft - 8} y={ty + 4} textAnchor="end" fontSize="11" fill="#64748b">
+                  {tick}
+                </text>
+              </g>
+            );
+          })}
+
+          {areaPath && <path d={areaPath} fill="url(#onboardAreaGrad)" />}
+          {linePath && (
+            <path
+              d={linePath}
+              fill="none"
+              stroke="#5b6cf0"
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+
+          {activePoint && (
+            <line
+              x1={activePoint.x}
+              y1={padTop}
+              x2={activePoint.x}
+              y2={padTop + plotH}
+              stroke="#c7d2fe"
+              strokeWidth="1.5"
+              strokeDasharray="4 3"
+            />
+          )}
+
+          {points.map((p) => {
+            const isActive = p.idx === activeIdx;
+            return (
+              <g
+                key={p.monthKey || p.month}
+                style={{ cursor: "pointer" }}
+                tabIndex={0}
+                onMouseEnter={() => setHoveredIndex(p.idx)}
+                onFocus={() => setHoveredIndex(p.idx)}
+                onClick={() => setHoveredIndex(p.idx)}
+              >
+                <circle cx={p.x} cy={p.y} r={18} fill="transparent" />
+                <circle
+                  cx={p.x}
+                  cy={p.y}
+                  r={isActive ? 7 : 5}
+                  fill={isActive ? "#4338ca" : "#ffffff"}
+                  stroke="#4f46e5"
+                  strokeWidth={isActive ? 3 : 2.5}
+                />
+                {isActive && (
+                  <g transform={`translate(${Math.min(Math.max(p.x, 56), width - 56)}, ${Math.max(p.y - 16, 16)})`}>
+                    <rect x="-46" y="-22" width="92" height="22" rx="6" fill="#1e1b4b" />
+                    <text x="0" y="-7" textAnchor="middle" fontSize="11" fontWeight="700" fill="#ffffff">
+                      {p.month}: {p.value}
+                    </text>
+                  </g>
+                )}
+                <text
+                  x={p.x}
+                  y={height - 8}
+                  textAnchor="middle"
+                  fontSize="11.5"
+                  fontWeight={isActive ? "700" : "500"}
+                  fill={isActive ? "#1e1b4b" : "#64748b"}
+                >
+                  {p.month}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </div>
+  );
+}
 
 interface AdminOverviewProps {
   onNavigate: (page: AdminPage) => void;
@@ -54,8 +255,6 @@ export default function AdminOverview({
     { label: "Registered Users", value: String(m.totalRegisteredUsers), icon: "👥", color: "#0284c7", bgColor: "#e0f2fe", page: "admins" as AdminPage },
     { label: "Platform Activity", value: `${m.platformActivityScore}%`, icon: "⚡", color: "#6366f1", bgColor: "#e0e7ff", page: "reports" as AdminPage },
   ];
-
-  const maxOnboard = Math.max(...onboardingTrends.map((d) => d.count), 1);
 
   return (
     <div className="admin-overview">
@@ -121,42 +320,13 @@ export default function AdminOverview({
 
       {/* Charts Grid */}
       <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: "1.5rem", marginBottom: "2rem" }}>
-        {/* Onboarding & Activity Trends Chart */}
+        {/* Onboarding & Activity Trends Line Graph */}
         <div className="admin-card">
           <div className="admin-card__header">
             <h3>Organization Onboarding Trends</h3>
-            <span style={{ fontSize: "0.85rem", color: "var(--ink-soft)" }}>Monthly Registrations</span>
+            <span style={{ fontSize: "0.85rem", color: "var(--ink-soft)" }}>Live Database Series</span>
           </div>
-          {onboardingTrends.length > 0 ? (
-            <div style={{ marginTop: "1rem" }}>
-              <div style={{ display: "flex", alignItems: "flex-end", height: 180, gap: "1rem", paddingBottom: "1.5rem", borderBottom: "1px solid #edf0fe" }}>
-                {onboardingTrends.map((t) => (
-                  <div key={t.month} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", height: "100%", justifyContent: "flex-end" }}>
-                    <div
-                      style={{
-                        width: "100%",
-                        maxWidth: 36,
-                        height: `${Math.max((t.count / maxOnboard) * 100, 10)}%`,
-                        background: "linear-gradient(180deg, #5e3a8c 0%, #7468e0 100%)",
-                        borderRadius: "6px 6px 0 0",
-                        display: "flex",
-                        alignItems: "flex-start",
-                        justifyContent: "center",
-                        color: "#fff",
-                        fontSize: "0.75rem",
-                        paddingTop: 2,
-                      }}
-                    >
-                      {t.count}
-                    </div>
-                    <span style={{ fontSize: "0.75rem", color: "var(--ink-soft)", marginTop: 6 }}>{t.month}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <p style={{ color: "var(--ink-soft)" }}>No historical onboarding records yet.</p>
-          )}
+          <OnboardingLineChart data={onboardingTrends} />
         </div>
 
         {/* Subscription Plan Distribution */}

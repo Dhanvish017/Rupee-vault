@@ -153,6 +153,9 @@ export interface CorporatePolicy {
   finance_comments?: string;
   allocation_reference?: string;
   allocation_completed_at?: string;
+  suspended_at?: string;
+  updated_at?: string;
+  timeline?: Array<{ id?: string; event?: string; actor?: string; comments?: string; created_at?: string }>;
   employee_count?: number;
   merchant_count?: number;
   created_at: string;
@@ -186,7 +189,11 @@ export interface OrgSupportTicket {
   status: string;
   priority: string;
   user_email: string;
+  resolution_note?: string;
+  resolved_by?: string;
+  resolved_at?: string | null;
   created_at: string;
+  updated_at?: string;
 }
 
 // ---------------- API Call Helpers ----------------

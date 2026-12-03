@@ -193,7 +193,7 @@ export default function OrgSupport() {
               <thead>
                 <tr>
                   <th>Ticket #</th>
-                  <th>Subject</th>
+                  <th>Subject &amp; Resolution</th>
                   <th>Category</th>
                   <th>Priority</th>
                   <th>Status</th>
@@ -204,7 +204,21 @@ export default function OrgSupport() {
                 {tickets.map((t) => (
                   <tr key={t.id}>
                     <td data-label="Ticket #" style={{ fontWeight: 600 }}>{t.ticket_number}</td>
-                    <td data-label="Subject">{t.subject}</td>
+                    <td data-label="Subject & Resolution">
+                      <div style={{ fontWeight: 600, color: "#0f172a" }}>{t.subject}</div>
+                      {t.resolution_note && (
+                        <div
+                          style={{
+                            marginTop: "0.25rem",
+                            fontSize: "0.78rem",
+                            color: t.status === "resolved" ? "#047857" : "#475569",
+                          }}
+                        >
+                          <strong>{t.status === "resolved" ? "Resolution:" : "Update:"}</strong>{" "}
+                          {t.resolution_note}
+                        </div>
+                      )}
+                    </td>
                     <td data-label="Category">{t.category}</td>
                     <td data-label="Priority" style={{ textTransform: "capitalize" }}>{t.priority}</td>
                     <td data-label="Status">
@@ -218,7 +232,7 @@ export default function OrgSupport() {
                           color: t.status === "resolved" ? "#059669" : t.status === "in_progress" ? "#2563eb" : "#b45309",
                         }}
                       >
-                        {(t.status || "OPEN").toUpperCase()}
+                        {(t.status || "OPEN").replace(/_/g, " ").toUpperCase()}
                       </span>
                     </td>
                     <td data-label="Submitted">{new Date(t.created_at).toLocaleDateString()}</td>

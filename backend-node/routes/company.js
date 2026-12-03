@@ -3,7 +3,23 @@ const router = express.Router();
 const bcrypt = require('bcryptjs');
 const { db } = require('../db');
 const { authenticate } = require('../middleware/auth');
+const { encryptText, maskAccountNumber, isMaskedAccount } = require('../utils/crypto');
 const { syncCompanyEmployeeRecord, syncOrgEmployees } = require('../services/employeeSync');
+
+function secureVendorRecord(rawData) {
+  if (!rawData || typeof rawData !== 'object') return rawData;
+  const rawAcct = String(rawData.account || rawData.accountNumber || '').trim();
+  if (!rawAcct || isMaskedAccount(rawAcct)) {
+    return rawData;
+  }
+  const masked = maskAccountNumber(rawAcct);
+  return {
+    ...rawData,
+    account: masked,
+    accountLast4: rawAcct.slice(-4),
+    accountNumberEnc: encryptText(rawAcct)
+  };
+}
 
 router.use(authenticate);
 
@@ -72,7 +88,7 @@ router.get('/data', (req, res) => {
     profile,
     budgets,
     billers: listRecords(orgId, 'billers'),
-    vendors: listRecords(orgId, 'vendors'),
+    vendors: listRecords(orgId, 'vendors').map(({ accountNumberEnc, ...rest }) => rest),
     properties: listRecords(orgId, 'properties'),
     employees: listRecords(orgId, 'employees'),
     subscriptions: listRecords(orgId, 'subscriptions'),
@@ -88,8 +104,14 @@ router.put('/data/:collection/:id', (req, res) => {
   let record = req.body.record || req.body;
   if (collection === 'employees') {
     record = syncCompanyEmployeeRecord(orgId, id, record);
+  } else if (collection === 'vendors') {
+    record = secureVendorRecord(record);
   }
   const saved = putRecord(orgId, collection, id, record);
+  if (collection === 'vendors' && saved && typeof saved === 'object') {
+    const { accountNumberEnc, ...publicVendor } = saved;
+    return res.json({ record: publicVendor });
+  }
   res.json({ record: saved });
 });
 

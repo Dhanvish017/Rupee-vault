@@ -456,10 +456,11 @@ router.get('/merchant-codes', (req, res) => {
 // GET /api/organization/policies
 router.get('/policies', (req, res) => {
   const orgId = req.user.organization_id || 1;
-  const rows = db.prepare("SELECT record_id, data, created_at FROM new_ui_records WHERE organization_id = ? AND collection = 'corporate_policies' ORDER BY id DESC").all(orgId);
+  const rows = db.prepare("SELECT record_id, data, created_at, updated_at FROM new_ui_records WHERE organization_id = ? AND collection = 'corporate_policies' ORDER BY id DESC").all(orgId);
   const policies = rows.map(r => ({
     id: r.record_id,
     created_at: r.created_at,
+    updated_at: r.updated_at,
     ...JSON.parse(r.data)
   }));
   res.json({ policies });
@@ -810,39 +811,53 @@ router.put('/departments/:id', (req, res) => {
 });
 
 const DEFAULT_ORG_SERVICES = [
-  { service_key: 'software_subs', service_name: 'Software Subscriptions', description: 'Manage SaaS tools & enterprise software renewals', icon: 'laptop', enabled: 1 },
-  { service_key: 'office_rent', service_name: 'Office Rent & Lease', description: 'Commercial property rent & workspace leases', icon: 'building', enabled: 1 },
-  { service_key: 'electricity', service_name: 'Electricity & Power', description: 'Utility electricity bills across offices', icon: 'zap', enabled: 1 },
-  { service_key: 'internet_wifi', service_name: 'Internet & Wi-Fi', description: 'Broadband, fiber leased lines & connectivity', icon: 'wifi', enabled: 1 },
-  { service_key: 'drinking_water', service_name: 'Drinking Water', description: 'Office drinking water & dispenser supplies', icon: 'droplet', enabled: 1 },
-  { service_key: 'housekeeping', service_name: 'Housekeeping', description: 'Facility cleaning & janitorial contracts', icon: 'sparkles', enabled: 1 },
-  { service_key: 'catering', service_name: 'Catering & Pantry', description: 'Office cafeteria & corporate catering services', icon: 'coffee', enabled: 1 },
-  { service_key: 'office_maint', service_name: 'Office Maintenance', description: 'Repairs, HVAC & facility upkeep', icon: 'wrench', enabled: 1 },
-  { service_key: 'salary', service_name: 'Salary & Payroll', description: 'Monthly payroll runs & employee disbursements', icon: 'users', enabled: 1 },
-  { service_key: 'cloud_azure', service_name: 'Cloud Infrastructure', description: 'AWS, Azure & GCP cloud hosting bills', icon: 'cloud', enabled: 1 },
-  { service_key: 'corporate_budget', service_name: 'Corporate Budget Policies', description: 'Programmable e-Rupee allowance policies', icon: 'file-text', enabled: 1 },
-  { service_key: 'pay_bills', service_name: 'Automated Bill Payments', description: 'One-click vendor & utility bill settlements', icon: 'credit-card', enabled: 1 },
-  { service_key: 'track_expenses', service_name: 'Expense Tracking', description: 'Real-time departmental spend visibility', icon: 'trending-up', enabled: 1 },
-  { service_key: 'view_history', service_name: 'Transaction History', description: 'Auditable ledger & payment history logs', icon: 'clock', enabled: 1 },
-  { service_key: 'security_svcs', service_name: 'Security Agency Services', description: 'Physical security & guard agency retainers', icon: 'shield', enabled: 1 },
-  { service_key: 'reports', service_name: 'Compliance Reports', description: 'Statutory & internal audit report exports', icon: 'bar-chart', enabled: 1 },
-  { service_key: 'utilities', service_name: 'Other Utilities', description: 'Gas, water & municipal utility payments', icon: 'activity', enabled: 1 },
-  { service_key: 'salary_details', service_name: 'Salary Breakdown & TDS', description: 'Payslip deductions & statutory compliance', icon: 'briefcase', enabled: 1 }
+  { service_key: 'pay_bills', service_name: 'Pay Bills', description: 'One-click vendor & utility bill settlements', icon: 'bolt', enabled: 1 },
+  { service_key: 'track_expenses', service_name: 'Track Expenses', description: 'Real-time departmental spend visibility', icon: 'bars', enabled: 1 },
+  { service_key: 'view_history', service_name: 'View History', description: 'Auditable ledger & payment history logs', icon: 'book', enabled: 1 },
+  { service_key: 'salary_details', service_name: 'Salary Details', description: 'Payslip deductions & statutory compliance', icon: 'wallet', enabled: 1 },
+  { service_key: 'software_subs', service_name: 'Software Subscriptions', description: 'Manage SaaS tools & enterprise software renewals', icon: 'software', enabled: 1 },
+  { service_key: 'office_rent', service_name: 'Office Rent', description: 'Commercial property rent & workspace leases', icon: 'building', enabled: 1 },
+  { service_key: 'electricity', service_name: 'Electricity', description: 'Utility electricity bills across offices', icon: 'bolt', enabled: 1 },
+  { service_key: 'internet_wifi', service_name: 'Internet/ WiFi', description: 'Broadband, fiber leased lines & connectivity', icon: 'wifi', enabled: 1 },
+  { service_key: 'drinking_water', service_name: 'Drinking Water', description: 'Office drinking water & dispenser supplies', icon: 'water', enabled: 1 },
+  { service_key: 'housekeeping', service_name: 'Housekeeping', description: 'Facility cleaning & janitorial contracts', icon: 'broom', enabled: 1 },
+  { service_key: 'catering', service_name: 'Catering', description: 'Office cafeteria & corporate catering services', icon: 'catering', enabled: 1 },
+  { service_key: 'office_maint', service_name: 'Office maintenance', description: 'Repairs, HVAC & facility upkeep', icon: 'wrench', enabled: 1 },
+  { service_key: 'security_svcs', service_name: 'Security/ Salary', description: 'Security agency retainers & monthly salary payroll', icon: 'shield', enabled: 1 },
+  { service_key: 'cloud_azure', service_name: 'Cloud/ Azure', description: 'AWS, Azure & GCP cloud hosting bills', icon: 'cloud', enabled: 1 }
 ];
 
 function getOrSeedOrgServices(orgId) {
   const rows = db.prepare("SELECT record_id, data FROM new_ui_records WHERE organization_id = ? AND collection = 'org_services' ORDER BY id").all(orgId);
-  if (rows.length > 0) {
-    return rows.map(r => ({ id: r.record_id, ...JSON.parse(r.data) }));
+  const existingMap = new Map(rows.map(r => [r.record_id, JSON.parse(r.data)]));
+  const allowedKeys = new Set(DEFAULT_ORG_SERVICES.map(s => s.service_key));
+
+  // Remove obsolete keys no longer present in Finance quick actions
+  for (const r of rows) {
+    if (!allowedKeys.has(r.record_id)) {
+      db.prepare("DELETE FROM new_ui_records WHERE organization_id = ? AND collection = 'org_services' AND record_id = ?")
+        .run(orgId, r.record_id);
+    }
   }
-  const insertStmt = db.prepare(`
+
+  const upsertStmt = db.prepare(`
     INSERT INTO new_ui_records (organization_id, collection, record_id, data, updated_at)
     VALUES (?, 'org_services', ?, ?, datetime('now'))
+    ON CONFLICT(organization_id, collection, record_id) DO UPDATE SET data = excluded.data, updated_at = datetime('now')
   `);
-  for (const svc of DEFAULT_ORG_SERVICES) {
-    insertStmt.run(orgId, svc.service_key, JSON.stringify({ id: svc.service_key, ...svc }));
-  }
-  return DEFAULT_ORG_SERVICES.map(s => ({ id: s.service_key, ...s }));
+
+  return DEFAULT_ORG_SERVICES.map((svc) => {
+    const prev = existingMap.get(svc.service_key);
+    const merged = {
+      id: svc.service_key,
+      ...svc,
+      enabled: prev && prev.enabled !== undefined ? (prev.enabled ? 1 : 0) : svc.enabled
+    };
+    if (!prev || prev.service_name !== svc.service_name || prev.icon !== svc.icon) {
+      upsertStmt.run(orgId, svc.service_key, JSON.stringify(merged));
+    }
+    return merged;
+  });
 }
 
 // GET /api/organization/services
@@ -1070,6 +1085,20 @@ router.post('/support/tickets', (req, res) => {
     INSERT INTO new_ui_records (organization_id, collection, record_id, data, updated_at)
     VALUES (?, 'support_tickets', ?, ?, datetime('now'))
   `).run(orgId, ticketNumber, JSON.stringify(ticket));
+
+  db.prepare(`
+    INSERT INTO audit_events (organization_id, actor_id, action, object_type, object_id, details)
+    VALUES (?, ?, 'ticket.created', 'support_ticket', ?, ?)
+  `).run(
+    orgId,
+    req.user.id || null,
+    ticketNumber,
+    JSON.stringify({
+      subject: ticket.subject,
+      category: ticket.category,
+      priority: ticket.priority
+    })
+  );
 
   res.json({ success: true, ticketNumber, message: 'Support ticket created' });
 });
